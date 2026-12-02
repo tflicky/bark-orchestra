@@ -72,6 +72,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .inst .snd{font-family:var(--mono);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .inst .snd.none{color:var(--muted)}
 .inst button{padding:5px 11px;font-size:.82rem}
+.inst .btns{display:flex;gap:6px;align-items:center}
+.inst .x{padding:5px 10px;font-size:.95rem;line-height:1}
+.inst .x:hover{border-color:var(--err);color:var(--err)}
+.inst button.on{background:var(--ball);color:var(--ball-ink);border-color:var(--ball)}
+.inst.dropover{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--sunk);border-radius:8px}
 @media (max-width:560px){.inst{grid-template-columns:minmax(0,1fr) auto}.inst .snd{grid-column:1/-1;grid-row:2}}
 #stage{width:100%;max-width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#0d1018;display:block}
 .prog{height:6px;background:var(--sunk);border-radius:3px;overflow:hidden}
@@ -109,6 +114,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
         <button id="askSkip">Skip</button>
       </div>
     </div>
+    <p class="hint" id="dropHint" hidden>Drop a sound or video onto any instrument, in any order. Press Play to hear one on its own, or × to remove it.</p>
     <div class="list" id="list"><p class="hint">The instruments in your MIDI file will show up here.</p></div>
     <p class="status" id="soundStatus"></p>
   </section>
@@ -139,7 +145,7 @@ const noteName = m => NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
 const $ = id => document.getElementById(id);
 function setStatus(el, msg, err){ el.textContent = msg; el.classList.toggle("err", !!err); }
 
-let tracks = [], songName = "song", asking = -1, pickFor = -1;
+let tracks = [], songName = "song", asking = -1, pickFor = -1, solo = null;
 let ctx = null, playing = null, raf = 0;
 
 /* ---------- downloads (only inside the Claude artifact viewer) ---------- */
@@ -343,13 +349,34 @@ function renderAll(){
     snd.className = "snd" + (t.sound ? "" : " none");
     snd.textContent = t.sound ? t.sound.name : "No sound (silent)";
     snd.title = snd.textContent;
+    const btns = document.createElement("div"); btns.className = "btns";
+    const pl = document.createElement("button");
+    pl.textContent = solo === t ? "Stop" : "Play";
+    if (solo === t) pl.classList.add("on");
+    pl.setAttribute("aria-label", (solo === t ? "Stop " : "Hear ") + t.name);
+    pl.title = t.sound ? "Hear this instrument on its own" : "Hear this part with a plain tone";
+    pl.onclick = () => { if (solo === t){ stop(); setStatus($("playStatus"), "Stopped."); } else playSolo(t); };
     const b = document.createElement("button");
-    b.textContent = t.sound ? "Change" : "Choose sound";
+    b.textContent = t.sound ? "Change" : "Choose";
     b.setAttribute("aria-label", (t.sound ? "Change sound for " : "Choose sound for ") + t.name);
     b.onclick = () => pickSound(i);
-    row.append(info, snd, b);
+    const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
+    x.setAttribute("aria-label", "Remove " + t.name); x.title = "Remove this instrument";
+    x.onclick = () => removeTrack(i);
+    btns.append(pl, b, x);
+    row.append(info, snd, btns);
+    // drop a file right onto this instrument
+    row.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); row.classList.add("dropover"); });
+    row.addEventListener("dragleave", e => { if (!row.contains(e.relatedTarget)) row.classList.remove("dropover"); });
+    row.addEventListener("drop", e => {
+      e.preventDefault(); e.stopPropagation(); row.classList.remove("dropover"); $("drop").classList.remove("over");
+      const f = e.dataTransfer && e.dataTransfer.files[0]; if (!f) return;
+      if (/\.midi?$/i.test(f.name)) loadMidi(f); else setSound(tracks.indexOf(t), f);
+    });
     list.appendChild(row);
   });
+  if (!tracks.length) list.innerHTML = '<p class="hint">Every instrument was removed. Load the MIDI file again to start over.</p>';
+  $("dropHint").hidden = !tracks.length;
   const ask = $("ask");
   if (asking >= 0 && asking < tracks.length){
     ask.hidden = false;
@@ -369,6 +396,16 @@ function nextAsk(){
   else if (tracks.some(t => t.sound)){ setStatus($("soundStatus"), "All set. Press Play."); $("play").focus(); }
 }
 function pickSound(i){ pickFor = i; $("soundInput").click(); }
+function removeTrack(i){
+  const t = tracks[i]; if (!t) return;
+  if (playing) stop();
+  if (t.sound && t.sound.video) t.sound.video.frames.forEach(f => f.close && f.close());
+  tracks.splice(i, 1);
+  if (asking > i) asking--;
+  else if (asking === i){ asking = i - 1; nextAsk(); return; }
+  setStatus($("soundStatus"), `Removed ${t.name}.`);
+  renderAll();
+}
 $("askPick").onclick = () => pickSound(asking);
 $("askSkip").onclick = () => nextAsk();
 $("soundInput").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f && pickFor >= 0) setSound(pickFor, f); });
@@ -404,11 +441,25 @@ document.addEventListener("drop", e => {
 });
 
 /* ---------- step 3: render, play, save ---------- */
-async function render(){
-  const on = tracks.filter(t => t.sound);
+async function render(list){
+  const on = list || tracks.filter(t => t.sound);
+  if (!on.length) throw new Error("none");
   const end = Math.max(...on.map(t => t.notes[t.notes.length - 1].t1));
   const oc = new OfflineAudioContext(1, Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR), SR);
   for (const t of on){
+    if (!t.sound){
+      // no sound picked yet: play the part with a plain tone so you can hear it
+      for (const n of t.notes){
+        const o = oc.createOscillator(); o.type = "triangle";
+        o.frequency.value = t.drums ? 220 : 440 * Math.pow(2, (n.midi - 69) / 12);
+        const g = oc.createGain(), amp = Math.pow(n.vel / 127, 1.3) * 0.4;
+        const len = t.drums ? 0.08 : Math.min(n.t1 - n.t0, 2);
+        g.gain.setValueAtTime(0, n.t0); g.gain.linearRampToValueAtTime(amp, n.t0 + 0.01);
+        g.gain.setValueAtTime(amp, n.t0 + len); g.gain.linearRampToValueAtTime(0, n.t0 + len + 0.08);
+        o.connect(g).connect(oc.destination); o.start(n.t0); o.stop(n.t0 + len + 0.1);
+      }
+      continue;
+    }
     for (const n of t.notes){
       const s = oc.createBufferSource();
       s.buffer = t.drums ? noteBuffer(t.sound, t.sound.root) : noteBuffer(t.sound, n.midi);
@@ -422,13 +473,13 @@ async function render(){
   let last = d.length; while (last > SR && Math.abs(d[last - 1]) < 1e-4) last--;
   return { ab, len: Math.min(d.length, last + Math.round(SR * 0.1)) };
 }
-async function withRender(fn){
+async function withRender(fn, list){
   const st = $("playStatus");
-  setStatus(st, "Building the song from your sounds…");
+  setStatus(st, list ? `Getting ${list[0].name} ready…` : "Building the song from your sounds…");
   $("play").disabled = $("save").disabled = $("saveVideo").disabled = true;
   await new Promise(r => setTimeout(r, 30));
-  try { await fn(await render()); }
-  catch (e){ console.error(e); setStatus(st, "Something went wrong building the song. Try shorter sound files.", true); }
+  try { await fn(await render(list)); }
+  catch (e){ console.error(e); setStatus(st, e.message === "none" ? "Pick a sound for at least one instrument first." : "Something went wrong building the song. Try shorter sound files.", true); }
   finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = !tracks.some(t => t.sound); }
 }
 /* the video grid: one tile per instrument that has a sound */
@@ -461,9 +512,10 @@ function drawStage(T){
     const inRow = r === L.rows - 1 ? lastRow : L.cols;
     const offset = (W - (inRow * L.tw + (inRow - 1) * gap)) / 2 - gap; // center a short last row
     const x = gap + offset + c * (L.tw + gap), y = gap + r * (L.th + gap);
-    // which note is sounding at time T
-    let i = T < 0 ? -1 : (t._i == null ? -1 : t._i);
-    if (T >= 0){ while (i + 1 < t.notes.length && t.notes[i + 1].t0 <= T) i++; t._i = i; }
+    // which note is sounding at time T (when one instrument plays solo, the others stay still)
+    const Tt = solo && solo !== t ? -1 : T;
+    let i = Tt < 0 ? -1 : (t._i == null ? -1 : t._i);
+    if (Tt >= 0){ while (i + 1 < t.notes.length && t.notes[i + 1].t0 <= Tt) i++; t._i = i; }
     const note = i >= 0 ? t.notes[i] : null;
     const el = note ? T - note.t0 : Infinity;
     const clipDur = t.sound.data.length / SR;
@@ -500,7 +552,14 @@ function stop(){
   if (playing){ try { playing.stop(); } catch (e){} playing = null; }
   if (recorder && recorder.state !== "inactive"){ recCancelled = true; recorder.stop(); }
   cancelAnimationFrame(raf); $("prog").style.width = "0"; $("stop").disabled = true;
-  drawStage(-1);
+  if (solo){ solo = null; renderAll(); } else drawStage(-1);
+}
+function playSolo(t){
+  withRender(({ ab, len }) => {
+    solo = t; renderAll();
+    setStatus($("playStatus"), `Playing ${t.name} on its own` + (t.sound ? "." : " with a plain tone. Pick a sound to hear it barked."));
+    perform(ab, len).then(() => { if (solo === t){ solo = null; renderAll(); } });
+  }, [t]);
 }
 function audioCtx(){
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -530,6 +589,7 @@ function perform(ab, len, extraDest, onTick){
   });
 }
 $("play").onclick = () => withRender(({ ab, len }) => {
+  if (solo){ solo = null; renderAll(); }
   const silent = tracks.filter(t => !t.sound).length;
   setStatus($("playStatus"), "Playing." + (silent ? ` ${silent} instrument${silent > 1 ? "s are" : " is"} silent because no sound was picked.` : ""));
   perform(ab, len);
