@@ -73,11 +73,12 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .inst .snd.none{color:var(--muted)}
 .inst button{padding:5px 11px;font-size:.82rem}
 .inst .btns{display:flex;gap:6px;align-items:center}
+.inst .btns .oct{padding-left:9px;padding-right:9px;font-size:11px}
 .inst .x{padding:5px 10px;font-size:.95rem;line-height:1}
 .inst .x:hover{border-color:var(--err);color:var(--err)}
 .inst button.on{background:var(--ball);color:var(--ball-ink);border-color:var(--ball)}
 .inst.dropover{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--sunk);border-radius:8px}
-@media (max-width:560px){.inst{grid-template-columns:minmax(0,1fr) auto}.inst .snd{grid-column:1/-1;grid-row:2}}
+@media (max-width:560px){.inst{grid-template-columns:minmax(0,1fr) auto}.inst > div:first-child{grid-column:1/-1}.inst .snd{grid-row:2;grid-column:1/-1}.inst .btns{grid-row:3;grid-column:1/-1}}
 #stage{width:100%;max-width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#0d1018;display:block;margin:0 auto}
 #stage.tall{width:auto;height:min(70vh,620px)}
 label{font-size:.85rem;color:var(--muted);display:inline-flex;align-items:center;gap:8px}
@@ -261,9 +262,15 @@ function shiftKeep(x, ratio){
   return out;
 }
 // The pitched copy of a sound for one note, as raw samples (cached per pitch).
-// Shifts are kept within two octaves: beyond that the shifter breaks down and goes quiet.
-function noteData(sound, midi){
-  const semis = Math.max(-24, Math.min(24, Math.round((midi - sound.root) * 100) / 100));
+// A bark pitched far up sounds like a chipmunk, so a note that would go more than 7 semitones above
+// the clip's own pitch is played an octave lower (and one far below is raised). adj moves that window
+// by octaves when the person asks for higher or lower. Never more than two octaves either way.
+function noteData(sound, midi, adj = 0){
+  let s = midi - sound.root;
+  const top = 7 + 12 * adj, bottom = top - 26;
+  while (s > top) s -= 12;
+  while (s < bottom) s += 12;
+  const semis = Math.max(-24, Math.min(24, Math.round(s * 100) / 100));
   if (sound.cache.has(semis)) return sound.cache.get(semis);
   const data = shiftKeep(sound.data, Math.pow(2, semis / 12));
   sound.cache.set(semis, data);
@@ -271,11 +278,13 @@ function noteData(sound, midi){
 }
 // Move a whole part up or down by octaves so its notes sit near the sound's own pitch.
 // The tune stays the same; a high violin part played by a low bark just sounds an octave or two lower.
+// The part's typical note lands a little below the bark (pitching down sounds natural, up does not),
+// plus any octaves the person added with the ▲▼ buttons.
 function octaveFit(t){
   if (!t.sound || t.drums) return 0;
   const ms = t.notes.map(n => n.midi).sort((a, b) => a - b);
-  const mid = (ms[0] + ms[ms.length - 1]) / 2;
-  return 12 * Math.round((t.sound.root - mid) / 12);
+  const med = ms[ms.length >> 1];
+  return 12 * Math.round((t.sound.root - 6 - med) / 12) + 12 * (t.oct || 0);
 }
 
 /* ---------- MIDI ---------- */
@@ -382,7 +391,7 @@ function renderAll(){
     const oct = octaveFit(t) / 12, first = t.notes[0].t0;
     meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`) +
       (first >= 5 ? ` · comes in at ${clock(first)}` : "") +
-      (oct ? ` · played ${Math.abs(oct)} octave${Math.abs(oct) > 1 ? "s" : ""} ${oct < 0 ? "lower" : "higher"} to suit this sound` : "");
+      (oct ? ` · played ${Math.abs(oct)} octave${Math.abs(oct) > 1 ? "s" : ""} ${oct < 0 ? "lower" : "higher"}` + (t.oct ? "" : " to suit this sound") : "");
     info.append(nm, meta);
     const snd = document.createElement("div");
     snd.className = "snd" + (t.sound ? "" : " none");
@@ -402,7 +411,20 @@ function renderAll(){
     const x = document.createElement("button"); x.className = "x"; x.textContent = "×";
     x.setAttribute("aria-label", "Remove " + t.name); x.title = "Remove this instrument";
     x.onclick = () => removeTrack(i);
-    btns.append(pl, b, x);
+    // octave down / up for this instrument
+    const octBtn = (dir, label) => {
+      const ob = document.createElement("button"); ob.className = "oct"; ob.textContent = label;
+      ob.title = dir < 0 ? "Play this instrument an octave lower" : "Play this instrument an octave higher";
+      ob.setAttribute("aria-label", (dir < 0 ? "Octave lower for " : "Octave higher for ") + t.name);
+      ob.disabled = !t.sound || t.drums || Math.abs((t.oct || 0) + dir) > 2;
+      ob.onclick = () => {
+        t.oct = (t.oct || 0) + dir; renderAll();
+        if (solo === t) playSolo(t);
+        else setStatus($("playStatus"), `${t.name} is now ${t.oct ? Math.abs(t.oct) + " octave" + (Math.abs(t.oct) > 1 ? "s " : " ") + (t.oct < 0 ? "lower" : "higher") : "back to its normal octave"}. Press Play to hear it.`);
+      };
+      return ob;
+    };
+    btns.append(octBtn(-1, "▼"), octBtn(1, "▲"), pl, b, x);
     row.append(info, snd, btns);
     // drop a file right onto this instrument
     row.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); row.classList.add("dropover"); });
@@ -511,7 +533,7 @@ async function render(list){
     }
     const shift = octaveFit(t);
     for (const n of t.notes){
-      add(t.drums ? noteData(t.sound, t.sound.root) : noteData(t.sound, n.midi + shift), n.t0, Math.pow(n.vel / 127, 1.3) * 0.5);
+      add(t.drums ? noteData(t.sound, t.sound.root) : noteData(t.sound, n.midi + shift, t.oct || 0), n.t0, Math.pow(n.vel / 127, 1.3) * 0.5);
     }
     await new Promise(r => setTimeout(r, 0)); // keep the page responsive between instruments
   }
