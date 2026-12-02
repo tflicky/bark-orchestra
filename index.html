@@ -259,14 +259,22 @@ function shiftKeep(x, ratio){
   for (let i = 0; i < fade; i++){ const g = i / fade; out[i] *= g; out[len - 1 - i] *= g; }
   return out;
 }
-function noteBuffer(sound, midi){
-  const semis = Math.round((midi - sound.root) * 100) / 100;
+// The pitched copy of a sound for one note, as raw samples (cached per pitch).
+// Shifts are kept within two octaves: beyond that the shifter breaks down and goes quiet.
+function noteData(sound, midi){
+  const semis = Math.max(-24, Math.min(24, Math.round((midi - sound.root) * 100) / 100));
   if (sound.cache.has(semis)) return sound.cache.get(semis);
   const data = shiftKeep(sound.data, Math.pow(2, semis / 12));
-  const ab = new AudioBuffer({ length: data.length, sampleRate: SR, numberOfChannels: 1 });
-  ab.copyToChannel(data, 0);
-  sound.cache.set(semis, ab);
-  return ab;
+  sound.cache.set(semis, data);
+  return data;
+}
+// Move a whole part up or down by octaves so its notes sit near the sound's own pitch.
+// The tune stays the same; a high violin part played by a low bark just sounds an octave or two lower.
+function octaveFit(t){
+  if (!t.sound || t.drums) return 0;
+  const ms = t.notes.map(n => n.midi).sort((a, b) => a - b);
+  const mid = (ms[0] + ms[ms.length - 1]) / 2;
+  return 12 * Math.round((t.sound.root - mid) / 12);
 }
 
 /* ---------- MIDI ---------- */
@@ -370,7 +378,9 @@ function renderAll(){
     ni.onblur = () => { ni.value = t.name; };
     nm.appendChild(ni);
     const meta = document.createElement("div"); meta.className = "meta";
-    meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`);
+    const oct = octaveFit(t) / 12;
+    meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`) +
+      (oct ? ` · played ${Math.abs(oct)} octave${Math.abs(oct) > 1 ? "s" : ""} ${oct < 0 ? "lower" : "higher"} to suit this sound` : "");
     info.append(nm, meta);
     const snd = document.createElement("div");
     snd.className = "snd" + (t.sound ? "" : " none");
@@ -444,13 +454,15 @@ async function setSound(i, file){
     if (data.length < 64) throw new Error("silent");
     const hz = detectPitch(data);
     let video = null;
-    if (/^video\//.test(file.type) || /\.(mp4|mov|m4v|webm)$/i.test(file.name)){
+    const isVideo = /^video\//.test(file.type) || /\.(mov|m4v|webm)$/i.test(file.name) || (/\.mp4$/i.test(file.name) && !/^audio\//.test(file.type));
+    if (isVideo){
       setStatus(st, `Getting the video frames from ${file.name}…`);
       try { video = await extractFrames(file, start, data.length / SR); } catch (e){ video = null; }
     }
     if (t.sound && t.sound.video) t.sound.video.frames.forEach(f => f.close && f.close());
     t.sound = { name: file.name, data, root: hz ? 69 + 12 * Math.log2(hz / 440) : 60, cache: new Map(), video };
-    setStatus(st, `${t.name} will use ${file.name}` + (video ? " (video)." : "."));
+    setStatus(st, `${t.name} will use ${file.name}` + (video ? " (video)." :
+      isVideo ? ". This browser couldn't show the picture from that video, so it plays the sound only. Saving it as an MP4 on your phone or computer first usually fixes this." : "."));
     if (i === asking) nextAsk(); else renderAll();
   } catch (err){
     setStatus(st, `Couldn't use ${file.name}. Try an MP3, MP4, M4A or WAV file with some sound in it.`, true);
@@ -472,31 +484,39 @@ async function render(list){
   const on = list || tracks.filter(t => t.sound);
   if (!on.length) throw new Error("none");
   const end = Math.max(...on.map(t => t.notes[t.notes.length - 1].t1));
-  const oc = new OfflineAudioContext(1, Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR), SR);
+  // Mix every note straight into one array. (Scheduling each note through the browser's
+  // audio graph took ~13 s for a 1,000-note song; adding samples directly takes a fraction of a second.)
+  const d = new Float32Array(Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR));
+  const add = (src, at, gain) => {
+    const o = Math.round(at * SR), n = Math.min(src.length, d.length - o);
+    for (let i = 0; i < n; i++) d[o + i] += src[i] * gain;
+  };
   for (const t of on){
     if (!t.sound){
       // no sound picked yet: play the part with a plain tone so you can hear it
       for (const n of t.notes){
-        const o = oc.createOscillator(); o.type = "triangle";
-        o.frequency.value = t.drums ? 220 : 440 * Math.pow(2, (n.midi - 69) / 12);
-        const g = oc.createGain(), amp = Math.pow(n.vel / 127, 1.3) * 0.4;
-        const len = t.drums ? 0.08 : Math.min(n.t1 - n.t0, 2);
-        g.gain.setValueAtTime(0, n.t0); g.gain.linearRampToValueAtTime(amp, n.t0 + 0.01);
-        g.gain.setValueAtTime(amp, n.t0 + len); g.gain.linearRampToValueAtTime(0, n.t0 + len + 0.08);
-        o.connect(g).connect(oc.destination); o.start(n.t0); o.stop(n.t0 + len + 0.1);
+        const f = t.drums ? 220 : 440 * Math.pow(2, (n.midi - 69) / 12);
+        const amp = Math.pow(n.vel / 127, 1.3) * 0.4, o = Math.round(n.t0 * SR);
+        const len = Math.round((t.drums ? 0.08 : Math.min(n.t1 - n.t0, 2)) * SR), rel = Math.round(0.08 * SR);
+        const atk = Math.round(0.01 * SR), total = Math.min(len + rel, d.length - o);
+        for (let i = 0; i < total; i++){
+          const env = i < atk ? i / atk : i < len ? 1 : 1 - (i - len) / rel;
+          const ph = (i * f / SR) % 1; // triangle wave
+          d[o + i] += (ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph) * env * amp;
+        }
       }
       continue;
     }
+    const shift = octaveFit(t);
     for (const n of t.notes){
-      const s = oc.createBufferSource();
-      s.buffer = t.drums ? noteBuffer(t.sound, t.sound.root) : noteBuffer(t.sound, n.midi);
-      const g = oc.createGain(); g.gain.value = Math.pow(n.vel / 127, 1.3) * 0.5;
-      s.connect(g).connect(oc.destination); s.start(n.t0);
+      add(t.drums ? noteData(t.sound, t.sound.root) : noteData(t.sound, n.midi + shift), n.t0, Math.pow(n.vel / 127, 1.3) * 0.5);
     }
+    await new Promise(r => setTimeout(r, 0)); // keep the page responsive between instruments
   }
-  const ab = await oc.startRendering(), d = ab.getChannelData(0);
+  const ab = new AudioBuffer({ length: d.length, sampleRate: SR, numberOfChannels: 1 });
   let peak = 0; for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
   if (peak > 0) for (let i = 0; i < d.length; i++) d[i] *= 0.95 / peak;
+  ab.copyToChannel(d, 0);
   let last = d.length; while (last > SR && Math.abs(d[last - 1]) < 1e-4) last--;
   return { ab, len: Math.min(d.length, last + Math.round(SR * 0.1)) };
 }
@@ -511,6 +531,20 @@ async function withRender(fn, list){
 }
 /* the video grid: one tile per instrument that has a sound */
 const stage = $("stage"), sg = stage.getContext("2d");
+// A blurred, darkened copy of a clip's first frame at the tile's size. Made once per tile size and
+// reused for every frame, so it costs almost nothing while saving a video.
+function backdrop(v, tw, th, cover){
+  const w = Math.round(tw), h = Math.round(th), key = w + "x" + h;
+  if (v.bg && v.bgKey === key) return v.bg;
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  const g = c.getContext("2d"), bw = v.w * cover, bh = v.h * cover;
+  g.filter = "blur(18px) brightness(.55)";
+  g.drawImage(v.frames[0], (w - bw) / 2, (h - bh) / 2, bw, bh);
+  g.filter = "none";
+  if (g.filter !== "none"){ g.fillStyle = "rgba(13,16,24,.5)"; g.fillRect(0, 0, w, h); } // browsers without canvas blur
+  v.bg = c; v.bgKey = key;
+  return c;
+}
 const ST = { bg: "#0d1018", tile: "#1a1f2c", ink: "#e8ecf5", muted: "#97a0b6", hit: "#d6e84a" };
 // Pick the grid that shows the clips as big as possible. `a` is the clips' width/height.
 // In "whole" mode tiles take the clips' own shape, so nothing is cropped.
@@ -567,10 +601,7 @@ function drawStage(T){
       const cover = Math.max(L.tw / v.w, L.th / v.h), contain = Math.min(L.tw / v.w, L.th / v.h);
       if (!fill && Math.abs(cover - contain) > 0.01){
         // a clip of a different shape: blurred copy behind, whole clip on top
-        const bw = v.w * cover, bh = v.h * cover;
-        sg.filter = "blur(18px) brightness(.55)";
-        sg.drawImage(img, x + (L.tw - bw) / 2, y + (L.th - bh) / 2, bw, bh);
-        sg.filter = "none";
+        sg.drawImage(backdrop(v, L.tw, L.th, cover), x, y);
       }
       const sc = fill ? cover : contain, dw = v.w * sc, dh = v.h * sc;
       sg.drawImage(img, x + (L.tw - dw) / 2, y + (L.th - dh) / 2, dw, dh);
@@ -691,7 +722,7 @@ async function exportMp4(ab, len, onProgress){
   const W = stage.width, H = stage.height, FPS = 30;
   let vcfg = null;
   for (const codec of ["avc1.640028", "avc1.4d0028", "avc1.42002a"]){
-    const cfg = { codec, width: W, height: H, bitrate: 8e6, framerate: FPS };
+    const cfg = { codec, width: W, height: H, bitrate: 8e6, framerate: FPS, latencyMode: "realtime" };
     try { if ((await VideoEncoder.isConfigSupported(cfg)).supported){ vcfg = cfg; break; } } catch (e){}
   }
   if (!vcfg) return null;
