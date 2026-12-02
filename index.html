@@ -160,6 +160,7 @@ const SR = 44100, MAX_SOUND_SEC = 3;
 const NOTE = ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"];
 const noteName = m => NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
 const $ = id => document.getElementById(id);
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 function setStatus(el, msg, err){ el.textContent = msg; el.classList.toggle("err", !!err); }
 
 let tracks = [], songName = "song", asking = -1, pickFor = -1, solo = null;
@@ -378,8 +379,9 @@ function renderAll(){
     ni.onblur = () => { ni.value = t.name; };
     nm.appendChild(ni);
     const meta = document.createElement("div"); meta.className = "meta";
-    const oct = octaveFit(t) / 12;
+    const oct = octaveFit(t) / 12, first = t.notes[0].t0;
     meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`) +
+      (first >= 5 ? ` · comes in at ${clock(first)}` : "") +
       (oct ? ` · played ${Math.abs(oct)} octave${Math.abs(oct) > 1 ? "s" : ""} ${oct < 0 ? "lower" : "higher"} to suit this sound` : "");
     info.append(nm, meta);
     const snd = document.createElement("div");
@@ -647,8 +649,11 @@ function stop(){
 function playSolo(t){
   withRender(({ ab, len }) => {
     solo = t; renderAll();
-    setStatus($("playStatus"), `Playing ${t.name} on its own` + (t.sound ? "." : " with a plain tone. Pick a sound to hear it barked."));
-    perform(ab, len).then(() => { if (solo === t){ solo = null; renderAll(); } });
+    // skip the silence before this instrument's first note
+    const from = Math.max(0, t.notes[0].t0 - 0.3);
+    setStatus($("playStatus"), `Playing ${t.name} on its own` + (from > 1 ? `, starting at its first note (${clock(t.notes[0].t0)} into the song)` : "") +
+      (t.sound ? "." : " with a plain tone. Pick a sound to hear it barked."));
+    perform(ab, len, null, null, from).then(() => { if (solo === t){ solo = null; renderAll(); } });
   }, [t]);
 }
 function audioCtx(){
@@ -657,7 +662,7 @@ function audioCtx(){
   return ctx;
 }
 // play the rendered song and animate the grid; resolves when it ends
-function perform(ab, len, extraDest, onTick){
+function perform(ab, len, extraDest, onTick, from = 0){
   return new Promise(resolve => {
     if (playing){ try { playing.stop(); } catch (e){} playing = null; }
     cancelAnimationFrame(raf);
@@ -667,11 +672,11 @@ function perform(ab, len, extraDest, onTick){
     const startAt = c.currentTime + 0.15, dur = len / SR;
     tracks.forEach(t => { t._i = -1; });
     s.onended = () => { if (playing === s){ playing = null; cancelAnimationFrame(raf); $("stop").disabled = true; $("prog").style.width = "0"; drawStage(-1); resolve(true); } else resolve(false); };
-    s.start(startAt); s.stop(startAt + dur); playing = s; $("stop").disabled = false;
+    s.start(startAt, from); s.stop(startAt + dur - from); playing = s; $("stop").disabled = false;
     // the picture waits for the speakers' delay so what you see matches what you hear
     const lat = extraDest ? 0 : (c.outputLatency || c.baseLatency || 0);
     const step = () => {
-      const T = c.currentTime - startAt - lat;
+      const T = c.currentTime - startAt - lat + from;
       drawStage(Math.max(0, T));
       $("prog").style.width = Math.max(0, Math.min(100, T / dur * 100)) + "%";
       if (onTick) onTick(T, dur);
