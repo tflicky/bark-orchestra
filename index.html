@@ -138,6 +138,7 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
         <option value="720x1280">Vertical 9:16 (phone)</option>
         <option value="1080x1080">Square 1:1</option>
       </select></label>
+      <label for="staged"><input type="checkbox" id="staged"> Instruments appear when they first play</label>
     </div>
     <div class="prog"><div class="progbar" id="prog"></div></div>
     <p class="status" id="playStatus">Instruments you skip stay silent.</p>
@@ -520,7 +521,10 @@ function layout(n){
 function drawStage(T){
   const W = stage.width, H = stage.height, gap = 8;
   sg.fillStyle = ST.bg; sg.fillRect(0, 0, W, H);
-  const list = tracks.filter(t => t.sound);
+  const staged = $("staged").checked && T >= 0;
+  let list = tracks.filter(t => t.sound);
+  // with the toggle on, a tile joins the grid at its instrument's first note
+  if (staged){ list = list.filter(t => t.notes[0].t0 <= T); if (!list.length) return; }
   if (!list.length){
     sg.fillStyle = ST.muted; sg.font = "500 28px Inter, system-ui, sans-serif"; sg.textAlign = "center";
     sg.fillText(tracks.length ? "Pick a sound or video for an instrument to see it here" : "Load a MIDI file to start", W / 2, H / 2);
@@ -541,6 +545,8 @@ function drawStage(T){
     const el = note ? T - note.t0 : Infinity;
     const clipDur = t.sound.data.length / SR;
     sg.save();
+    const fa = staged ? Math.min(1, (T - t.notes[0].t0) / 0.3) : 1; // fade a new tile in
+    sg.globalAlpha = fa;
     sg.beginPath(); sg.roundRect ? sg.roundRect(x, y, L.tw, L.th, 10) : sg.rect(x, y, L.tw, L.th); sg.clip();
     sg.fillStyle = ST.tile; sg.fillRect(x, y, L.tw, L.th);
     if (t.sound.video){
@@ -550,9 +556,9 @@ function drawStage(T){
       if (!(el < clipDur)){ sg.fillStyle = "rgba(13,16,24,.35)"; sg.fillRect(x, y, L.tw, L.th); }
     } else {
       const pulse = el < clipDur ? 1 - el / clipDur : 0;
-      sg.fillStyle = ST.hit; sg.globalAlpha = 0.25 + 0.75 * pulse;
+      sg.fillStyle = ST.hit; sg.globalAlpha = fa * (0.25 + 0.75 * pulse);
       sg.beginPath(); sg.arc(x + L.tw / 2, y + L.th / 2, Math.min(L.tw, L.th) * (0.16 + 0.1 * pulse), 0, Math.PI * 2); sg.fill();
-      sg.globalAlpha = 1;
+      sg.globalAlpha = fa;
     }
     // label
     const fs = Math.max(14, Math.min(26, L.th / 11));
@@ -564,7 +570,7 @@ function drawStage(T){
     sg.restore();
     // flash a border when a note hits
     const flash = Math.max(0, 1 - el / 0.25);
-    if (flash > 0){ sg.strokeStyle = ST.hit; sg.globalAlpha = flash; sg.lineWidth = 6; sg.strokeRect(x + 3, y + 3, L.tw - 6, L.th - 6); sg.globalAlpha = 1; }
+    if (flash > 0){ sg.strokeStyle = ST.hit; sg.globalAlpha = flash * fa; sg.lineWidth = 6; sg.strokeRect(x + 3, y + 3, L.tw - 6, L.th - 6); sg.globalAlpha = 1; }
   });
 }
 
