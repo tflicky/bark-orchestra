@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Load a MIDI file and play every instrument with your dog's bark. Turn dog videos into a grid video where each dog barks its part.">
+<title>Bark Orchestra</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one narrow column, three steps in order: MIDI file, a sound per instrument, play. */
+:root{
+  --bg:#edf0f6; --surface:#ffffff; --sunk:#e2e7f0; --line:#cdd4e2;
+  --ink:#1a2133; --muted:#5b6479;
+  --accent:#2f46e0; --accent-ink:#ffffff;
+  --ball:#cfe03a; --ball-ink:#1a2133;
+  --err:#b3261e;
+  --display:"Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --body:"Inter", "Segoe UI", system-ui, sans-serif;
+  --mono:"JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#10131c; --surface:#181d2a; --sunk:#0c0f17; --line:#2a3246;
+  --ink:#e8ecf5; --muted:#97a0b6;
+  --accent:#8592ff; --accent-ink:#0f1320;
+  --ball:#d6e84a; --ball-ink:#10131c; --err:#ff8a80;
+  color-scheme:dark;
+}}
+:root[data-theme="dark"]{
+  --bg:#10131c; --surface:#181d2a; --sunk:#0c0f17; --line:#2a3246;
+  --ink:#e8ecf5; --muted:#97a0b6;
+  --accent:#8592ff; --accent-ink:#0f1320;
+  --ball:#d6e84a; --ball-ink:#10131c; --err:#ff8a80;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{background:var(--bg);color:var(--ink);font-family:var(--body);font-size:15px;line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:32px 56px}
+.wrap{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+h1{font-family:var(--display);font-weight:800;font-size:clamp(2rem,6vw,3rem);line-height:1;margin:0;letter-spacing:-.02em}
+h1 span{background:var(--ball);color:var(--ball-ink);padding:0 .18em;border-radius:.18em}
+.lede{color:var(--muted);margin:10px 0 0;max-width:56ch}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:14px;min-width:0}
+.card h2{font-family:var(--display);font-weight:600;font-size:1.15rem;margin:0;display:flex;align-items:center;gap:10px}
+.num{font-family:var(--mono);font-size:.75rem;width:24px;height:24px;border-radius:50%;display:inline-grid;place-items:center;background:var(--ink);color:var(--bg);flex:none}
+.card.locked{opacity:.5}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.hint{color:var(--muted);font-size:.85rem;margin:0}
+button{font:inherit;font-size:.9rem;font-weight:500;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px 14px;cursor:pointer}
+button:hover{border-color:var(--ink)}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button.primary:hover{filter:brightness(1.08)}
+button:disabled{opacity:.45;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;transition:border-color .15s,background .15s}
+.drop.over{border-color:var(--accent);background:var(--sunk)}
+.fname{font-family:var(--mono);font-size:.85rem;overflow-wrap:anywhere;min-width:0}
+.ask{background:var(--ball);color:var(--ball-ink);border-radius:12px;padding:16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+.ask .q{font-family:var(--display);font-weight:600;font-size:1.15rem;overflow-wrap:anywhere}
+.ask .of{font-family:var(--mono);font-size:.75rem;opacity:.75}
+.ask button{border-color:var(--ball-ink)}
+.ask button:not(.primary){background:transparent;color:var(--ball-ink)}
+.ask button.primary{background:var(--ball-ink);color:var(--ball);border-color:var(--ball-ink)}
+.list{display:flex;flex-direction:column}
+.inst{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.inst:first-child{border-top:0}
+.inst.cur{background:linear-gradient(90deg,var(--sunk),transparent);border-radius:8px}
+.inst .nm{font-weight:600;overflow-wrap:anywhere}
+.inst .meta{font-family:var(--mono);font-size:.72rem;color:var(--muted)}
+.inst .snd{font-family:var(--mono);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.inst .snd.none{color:var(--muted)}
+.inst button{padding:5px 11px;font-size:.82rem}
+@media (max-width:560px){.inst{grid-template-columns:minmax(0,1fr) auto}.inst .snd{grid-column:1/-1;grid-row:2}}
+#stage{width:100%;max-width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#0d1018;display:block}
+.prog{height:6px;background:var(--sunk);border-radius:3px;overflow:hidden}
+.progbar{height:100%;width:0;background:var(--accent)}
+.status{font-size:.85rem;color:var(--muted);min-height:1.3em;margin:0}
+.status.err{color:var(--err)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Bark <span>Orchestra</span></h1>
+    <p class="lede">Give it a MIDI file, then pick a sound or video for each instrument, like your dog barking. Every note is played with your clip at the right pitch, and videos become a grid where each dog barks its part.</p>
+  </header>
+
+  <section class="card" aria-labelledby="h1s">
+    <h2 id="h1s"><span class="num">1</span>MIDI file</h2>
+    <div class="drop" id="drop">
+      <div class="fname" id="midiName">No MIDI file yet. Drop a .mid file here.</div>
+      <button class="primary" id="pickMidi">Choose MIDI file</button>
+    </div>
+    <p class="status" id="midiStatus"></p>
+  </section>
+
+  <section class="card locked" id="soundsCard" aria-labelledby="h2s">
+    <h2 id="h2s"><span class="num">2</span>A sound for each instrument</h2>
+    <div class="ask" id="ask" hidden>
+      <div>
+        <div class="of" id="askOf"></div>
+        <div class="q" id="askQ"></div>
+      </div>
+      <div class="row">
+        <button class="primary" id="askPick">Choose sound or video</button>
+        <button id="askSkip">Skip</button>
+      </div>
+    </div>
+    <div class="list" id="list"><p class="hint">The instruments in your MIDI file will show up here.</p></div>
+    <p class="status" id="soundStatus"></p>
+  </section>
+
+  <section class="card locked" id="playCard" aria-labelledby="h3s">
+    <h2 id="h3s"><span class="num">3</span>Play it</h2>
+    <canvas id="stage" width="1280" height="720" aria-label="Video grid with one tile per instrument"></canvas>
+    <div class="row">
+      <button class="primary" id="play" disabled>Play</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="saveVideo" disabled>Save video</button>
+      <button id="save" disabled>Save audio (WAV)</button>
+    </div>
+    <div class="prog"><div class="progbar" id="prog"></div></div>
+    <p class="status" id="playStatus">Instruments you skip stay silent.</p>
+  </section>
+
+  <input type="file" id="midiInput" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
+  <input type="file" id="soundInput" accept="audio/*,video/*,.mp3,.mp4,.m4a,.wav,.ogg,.webm,.mov" hidden>
+</div>
+
+<script>
+(() => {
+"use strict";
+const SR = 44100, MAX_SOUND_SEC = 3;
+const NOTE = ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"];
+const noteName = m => NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
+const $ = id => document.getElementById(id);
+function setStatus(el, msg, err){ el.textContent = msg; el.classList.toggle("err", !!err); }
+
+let tracks = [], songName = "song", asking = -1, pickFor = -1;
+let ctx = null, playing = null, raf = 0;
+
+/* ---------- downloads (only inside the Claude artifact viewer) ---------- */
+let dlPromise = null;
+function getDownloads(){
+  if (!dlPromise){
+    try { dlPromise = (window.claude && typeof window.claude.use === "function") ? window.claude.use("downloads").catch(() => null) : Promise.resolve(null); }
+    catch (e){ dlPromise = Promise.resolve(null); }
+  }
+  return dlPromise;
+}
+setTimeout(getDownloads, 0);
+
+/* ---------- audio helpers ---------- */
+async function decode(buf){
+  const oc = new OfflineAudioContext(1, 1, SR);
+  const ab = await oc.decodeAudioData(buf);
+  const n = ab.length, mono = new Float32Array(n);
+  for (let c = 0; c < ab.numberOfChannels; c++){ const d = ab.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / ab.numberOfChannels; }
+  return mono;
+}
+// trim silence, cap length, normalize, fade the edges
+function prepSound(x){
+  let peak = 0; for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
+  const th = peak * 0.06; let a = 0, b = x.length - 1;
+  while (a < b && Math.abs(x[a]) < th) a++;
+  while (b > a && Math.abs(x[b]) < th) b--;
+  a = Math.max(0, a - Math.round(SR * 0.01));
+  b = Math.min(x.length, b + Math.round(SR * 0.04), a + SR * MAX_SOUND_SEC);
+  const c = x.slice(a, b);
+  if (peak > 0) for (let i = 0; i < c.length; i++) c[i] *= 0.9 / peak;
+  const fade = Math.min(400, c.length >> 3);
+  for (let i = 0; i < fade; i++){ const g = i / fade; c[i] *= g; c[c.length - 1 - i] *= g; }
+  return { data: c, start: a / SR };
+}
+// Grab the frames of a video between start and start+dur, so every note can replay them exactly.
+const VFPS = 20;
+function once(el, ev, ms){ return new Promise((res, rej) => { const t = setTimeout(() => rej(new Error("timeout")), ms || 8000); el.addEventListener(ev, () => { clearTimeout(t); res(); }, { once: true }); }); }
+async function extractFrames(file, start, dur){
+  const url = URL.createObjectURL(file);
+  const v = document.createElement("video");
+  v.muted = true; v.playsInline = true; v.preload = "auto"; v.src = url;
+  try {
+    await once(v, "loadeddata", 15000);
+    if (!v.videoWidth) return null;
+    const scale = Math.min(1, 480 / v.videoWidth), w = Math.round(v.videoWidth * scale), h = Math.round(v.videoHeight * scale);
+    const n = Math.max(1, Math.ceil(dur * VFPS)), frames = [];
+    for (let i = 0; i < n; i++){
+      const tt = Math.min(v.duration - 0.01, start + i / VFPS);
+      if (Math.abs(v.currentTime - tt) > 0.001){ const p = once(v, "seeked"); v.currentTime = tt; await p; }
+      frames.push(await createImageBitmap(v, { resizeWidth: w, resizeHeight: h }));
+    }
+    return { frames, w, h };
+  } finally { v.removeAttribute("src"); v.load(); URL.revokeObjectURL(url); }
+}
+function detectPitch(x){
+  const W = 2048, minLag = Math.floor(SR / 1100), maxLag = Math.floor(SR / 70), found = [];
+  for (let s = 0; s + W + maxLag < x.length; s += 1024){
+    let e0 = 0; for (let i = 0; i < W; i++) e0 += x[s + i] * x[s + i];
+    if (Math.sqrt(e0 / W) < 0.03) continue;
+    const r = new Float32Array(maxLag + 2);
+    for (let lag = minLag; lag <= maxLag + 1; lag++){
+      let sum = 0, e1 = 0;
+      for (let i = 0; i < W; i++){ const v = x[s + i + lag]; sum += x[s + i] * v; e1 += v * v; }
+      r[lag] = sum / Math.sqrt(e0 * e1 + 1e-12);
+    }
+    let maxR = 0; for (let l = minLag; l <= maxLag; l++) if (r[l] > maxR) maxR = r[l];
+    let lag = 0;
+    for (let l = minLag + 1; l <= maxLag; l++) if (r[l] > 0.85 * maxR && r[l] >= r[l - 1] && r[l] >= r[l + 1]){ lag = l; break; }
+    if (!lag || r[lag] < 0.55) continue;
+    const A = r[lag - 1], B = r[lag], C = r[lag + 1], d = (A - C) / (2 * (A - 2 * B + C) || 1);
+    found.push(SR / (lag + (isFinite(d) ? d : 0)));
+  }
+  if (!found.length) return null;
+  found.sort((a, b) => a - b);
+  return found[found.length >> 1];
+}
+// pitch shift that keeps the sound's length (overlapping grains)
+function shiftKeep(x, ratio){
+  if (Math.abs(ratio - 1) < 1e-4) return x.slice();
+  const len = x.length, N = Math.round(SR * 0.045), hop = N >> 2, half = N / 2;
+  const out = new Float32Array(len), norm = new Float32Array(len), win = new Float32Array(N);
+  for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  for (let s = -N; s < len; s += hop){
+    for (let i = 0; i < N; i++){
+      const o = s + i; if (o < 0 || o >= len) continue;
+      const p = s + half + (i - half) * ratio; if (p < 0 || p >= len - 1) continue;
+      const i0 = p | 0, f = p - i0;
+      out[o] += win[i] * (x[i0] + (x[i0 + 1] - x[i0]) * f); norm[o] += win[i];
+    }
+  }
+  for (let i = 0; i < len; i++) out[i] = norm[i] > 0.05 ? out[i] / norm[i] : out[i] / 0.05 * norm[i];
+  const fade = Math.min(200, len >> 2);
+  for (let i = 0; i < fade; i++){ const g = i / fade; out[i] *= g; out[len - 1 - i] *= g; }
+  return out;
+}
+function noteBuffer(sound, midi){
+  const semis = Math.round((midi - sound.root) * 100) / 100;
+  if (sound.cache.has(semis)) return sound.cache.get(semis);
+  const data = shiftKeep(sound.data, Math.pow(2, semis / 12));
+  const ab = new AudioBuffer({ length: data.length, sampleRate: SR, numberOfChannels: 1 });
+  ab.copyToChannel(data, 0);
+  sound.cache.set(semis, ab);
+  return ab;
+}
+
+/* ---------- MIDI ---------- */
+function parseMidi(buf){
+  const d = new DataView(buf), N = d.byteLength;
+  const str = (o, n) => { let s = ""; for (let i = 0; i < n && o + i < N; i++) s += String.fromCharCode(d.getUint8(o + i)); return s; };
+  if (str(0, 4) !== "MThd") throw new Error("not a MIDI file");
+  const hlen = d.getUint32(4), ntr = d.getUint16(10), div = d.getUint16(12);
+  if (div & 0x8000) throw new Error("SMPTE timing is not supported");
+  let p = 8 + hlen;
+  const tempos = [], groups = new Map();
+  for (let t = 0; t < ntr && p + 8 <= N; t++){
+    const id = str(p, 4), len = d.getUint32(p + 4); p += 8;
+    const end = Math.min(p + len, N);
+    if (id !== "MTrk"){ p = end; continue; }
+    let tick = 0, run = 0, tname = "", inst = "";
+    const open = new Map();
+    const vlq = () => { let v = 0, b; do { b = d.getUint8(p++); v = (v << 7) | (b & 0x7f); } while ((b & 0x80) && p < end); return v; };
+    const group = ch => { const k = t + ":" + ch; if (!groups.has(k)) groups.set(k, { t, ch, notes: [], name: "" }); return groups.get(k); };
+    while (p < end){
+      tick += vlq(); if (p >= end) break;
+      let st = d.getUint8(p);
+      if (st & 0x80){ p++; if (st < 0xF0) run = st; } else st = run;
+      if (st === 0xFF){
+        const type = d.getUint8(p++), l = vlq();
+        if (type === 0x51 && l === 3) tempos.push({ tick, us: (d.getUint8(p) << 16) | (d.getUint8(p + 1) << 8) | d.getUint8(p + 2) });
+        if (type === 0x03 && !tname) tname = str(p, l).trim();
+        if (type === 0x04 && !inst) inst = str(p, l).trim();
+        p += l;
+      } else if (st === 0xF0 || st === 0xF7){ p += vlq(); }
+      else {
+        const hi = st & 0xF0, ch = st & 0x0F;
+        const a = d.getUint8(p++), b = (hi === 0xC0 || hi === 0xD0) ? 0 : d.getUint8(p++);
+        if (hi === 0x90 && b > 0){ const k = ch * 128 + a; if (!open.has(k)) open.set(k, []); open.get(k).push({ tick, vel: b }); }
+        else if (hi === 0x80 || hi === 0x90){
+          const o = open.get(ch * 128 + a);
+          if (o && o.length){ const on = o.shift(); group(ch).notes.push({ k0: on.tick, k1: tick, midi: a, vel: on.vel }); }
+        }
+      }
+    }
+    open.forEach((arr, k) => arr.forEach(on => group(k >> 7).notes.push({ k0: on.tick, k1: tick, midi: k & 127, vel: on.vel })));
+    groups.forEach(g => { if (g.t === t) g.name = tname || inst; });
+    p = end;
+  }
+  tempos.sort((a, b) => a.tick - b.tick);
+  const segs = [{ tick: 0, sec: 0, us: 500000 }];
+  tempos.forEach(tm => { const L = segs[segs.length - 1]; if (tm.tick === L.tick) L.us = tm.us; else segs.push({ tick: tm.tick, sec: L.sec + (tm.tick - L.tick) * L.us / 1e6 / div, us: tm.us }); });
+  const secs = tick => { let lo = 0, hi = segs.length - 1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (segs[m].tick <= tick) lo = m; else hi = m - 1; } const s = segs[lo]; return s.sec + (tick - s.tick) * s.us / 1e6 / div; };
+  const out = [];
+  groups.forEach(g => {
+    if (!g.notes.length) return;
+    g.notes.forEach(n => { n.t0 = secs(n.k0); n.t1 = Math.max(n.t0 + 0.05, secs(n.k1)); });
+    g.notes.sort((a, b) => a.t0 - b.t0);
+    const ms = g.notes.map(n => n.midi);
+    out.push({ name: g.name || (g.ch === 9 ? "Drums" : "Instrument " + (out.length + 1)), drums: g.ch === 9, notes: g.notes, lo: Math.min(...ms), hi: Math.max(...ms), sound: null });
+  });
+  const seen = {}, idx = {};
+  out.forEach(t => { seen[t.name] = (seen[t.name] || 0) + 1; });
+  out.forEach(t => { if (seen[t.name] > 1){ idx[t.name] = (idx[t.name] || 0) + 1; t.name += " " + idx[t.name]; } });
+  return out;
+}
+
+/* ---------- step 1: MIDI ---------- */
+async function loadMidi(file){
+  const st = $("midiStatus");
+  try {
+    stop();
+    const parsed = parseMidi(await file.arrayBuffer());
+    if (!parsed.length) throw new Error("no notes");
+    tracks = parsed;
+    songName = file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]+/g, "-").toLowerCase() || "song";
+    const len = Math.max(...tracks.map(t => t.notes[t.notes.length - 1].t1));
+    $("midiName").textContent = file.name;
+    setStatus(st, `${tracks.length} instruments, ${Math.floor(len / 60)}:${String(Math.round(len % 60)).padStart(2, "0")} long.`);
+    $("soundsCard").classList.remove("locked");
+    $("playCard").classList.remove("locked");
+    asking = 0; renderAll();
+    $("askPick").focus();
+  } catch (e){
+    setStatus(st, `Couldn't read ${file.name}. Make sure it's a .mid file.`, true);
+  }
+}
+$("pickMidi").onclick = () => $("midiInput").click();
+$("midiInput").addEventListener("change", e => { const f = e.target.files[0]; if (f) loadMidi(f); e.target.value = ""; });
+
+/* ---------- step 2: a sound per instrument ---------- */
+function renderAll(){
+  const list = $("list"); list.innerHTML = "";
+  tracks.forEach((t, i) => {
+    const row = document.createElement("div"); row.className = "inst" + (i === asking ? " cur" : "");
+    const info = document.createElement("div");
+    const nm = document.createElement("div"); nm.className = "nm"; nm.textContent = t.name;
+    const meta = document.createElement("div"); meta.className = "meta";
+    meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`);
+    info.append(nm, meta);
+    const snd = document.createElement("div");
+    snd.className = "snd" + (t.sound ? "" : " none");
+    snd.textContent = t.sound ? t.sound.name : "No sound (silent)";
+    snd.title = snd.textContent;
+    const b = document.createElement("button");
+    b.textContent = t.sound ? "Change" : "Choose sound";
+    b.setAttribute("aria-label", (t.sound ? "Change sound for " : "Choose sound for ") + t.name);
+    b.onclick = () => pickSound(i);
+    row.append(info, snd, b);
+    list.appendChild(row);
+  });
+  const ask = $("ask");
+  if (asking >= 0 && asking < tracks.length){
+    ask.hidden = false;
+    $("askOf").textContent = `Instrument ${asking + 1} of ${tracks.length}`;
+    $("askQ").textContent = `Pick a sound for ${tracks[asking].name}`;
+  } else ask.hidden = true;
+  const any = tracks.some(t => t.sound);
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = !any;
+  if (!playing) drawStage(-1);
+}
+function nextAsk(){
+  let n = asking + 1;
+  while (n < tracks.length && tracks[n].sound) n++;
+  asking = n < tracks.length ? n : -1;
+  renderAll();
+  if (asking >= 0) $("askPick").focus();
+  else if (tracks.some(t => t.sound)){ setStatus($("soundStatus"), "All set. Press Play."); $("play").focus(); }
+}
+function pickSound(i){ pickFor = i; $("soundInput").click(); }
+$("askPick").onclick = () => pickSound(asking);
+$("askSkip").onclick = () => nextAsk();
+$("soundInput").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f && pickFor >= 0) setSound(pickFor, f); });
+async function setSound(i, file){
+  const st = $("soundStatus"), t = tracks[i];
+  setStatus(st, `Reading ${file.name}…`);
+  try {
+    const { data, start } = prepSound(await decode(await file.arrayBuffer()));
+    if (data.length < 64) throw new Error("silent");
+    const hz = detectPitch(data);
+    let video = null;
+    if (/^video\//.test(file.type) || /\.(mp4|mov|m4v|webm)$/i.test(file.name)){
+      setStatus(st, `Getting the video frames from ${file.name}…`);
+      try { video = await extractFrames(file, start, data.length / SR); } catch (e){ video = null; }
+    }
+    if (t.sound && t.sound.video) t.sound.video.frames.forEach(f => f.close && f.close());
+    t.sound = { name: file.name, data, root: hz ? 69 + 12 * Math.log2(hz / 440) : 60, cache: new Map(), video };
+    setStatus(st, `${t.name} will use ${file.name}` + (video ? " (video)." : "."));
+    if (i === asking) nextAsk(); else renderAll();
+  } catch (err){
+    setStatus(st, `Couldn't use ${file.name}. Try an MP3, MP4, M4A or WAV file with some sound in it.`, true);
+  }
+}
+// drag and drop: a .mid loads the song, an audio file fills the instrument being asked about
+const drop = $("drop");
+["dragenter", "dragover"].forEach(ty => document.addEventListener(ty, e => { e.preventDefault(); drop.classList.add("over"); }));
+document.addEventListener("dragleave", e => { if (e.target === document.documentElement || !e.relatedTarget) drop.classList.remove("over"); });
+document.addEventListener("drop", e => {
+  e.preventDefault(); drop.classList.remove("over");
+  const f = e.dataTransfer && e.dataTransfer.files[0]; if (!f) return;
+  if (/\.midi?$/i.test(f.name)) loadMidi(f);
+  else if (tracks.length) setSound(asking >= 0 ? asking : 0, f);
+});
+
+/* ---------- step 3: render, play, save ---------- */
+async function render(){
+  const on = tracks.filter(t => t.sound);
+  const end = Math.max(...on.map(t => t.notes[t.notes.length - 1].t1));
+  const oc = new OfflineAudioContext(1, Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR), SR);
+  for (const t of on){
+    for (const n of t.notes){
+      const s = oc.createBufferSource();
+      s.buffer = t.drums ? noteBuffer(t.sound, t.sound.root) : noteBuffer(t.sound, n.midi);
+      const g = oc.createGain(); g.gain.value = Math.pow(n.vel / 127, 1.3) * 0.5;
+      s.connect(g).connect(oc.destination); s.start(n.t0);
+    }
+  }
+  const ab = await oc.startRendering(), d = ab.getChannelData(0);
+  let peak = 0; for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
+  if (peak > 0) for (let i = 0; i < d.length; i++) d[i] *= 0.95 / peak;
+  let last = d.length; while (last > SR && Math.abs(d[last - 1]) < 1e-4) last--;
+  return { ab, len: Math.min(d.length, last + Math.round(SR * 0.1)) };
+}
+async function withRender(fn){
+  const st = $("playStatus");
+  setStatus(st, "Building the song from your sounds…");
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = true;
+  await new Promise(r => setTimeout(r, 30));
+  try { await fn(await render()); }
+  catch (e){ console.error(e); setStatus(st, "Something went wrong building the song. Try shorter sound files.", true); }
+  finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = !tracks.some(t => t.sound); }
+}
+/* the video grid: one tile per instrument that has a sound */
+const stage = $("stage"), sg = stage.getContext("2d");
+const ST = { bg: "#0d1018", tile: "#1a1f2c", ink: "#e8ecf5", muted: "#97a0b6", hit: "#d6e84a" };
+function layout(n){
+  const W = stage.width, H = stage.height, gap = 8;
+  let best = null;
+  for (let cols = 1; cols <= n; cols++){
+    const rows = Math.ceil(n / cols);
+    const tw = (W - gap * (cols + 1)) / cols, th = (H - gap * (rows + 1)) / rows;
+    const s = Math.min(tw, th * 4 / 3); // prefer tiles near 4:3
+    if (!best || s > best.s) best = { cols, rows, tw, th, s };
+  }
+  return best;
+}
+function drawStage(T){
+  const W = stage.width, H = stage.height, gap = 8;
+  sg.fillStyle = ST.bg; sg.fillRect(0, 0, W, H);
+  const list = tracks.filter(t => t.sound);
+  if (!list.length){
+    sg.fillStyle = ST.muted; sg.font = "500 28px Inter, system-ui, sans-serif"; sg.textAlign = "center";
+    sg.fillText(tracks.length ? "Pick a sound or video for an instrument to see it here" : "Load a MIDI file to start", W / 2, H / 2);
+    sg.textAlign = "left"; return;
+  }
+  const L = layout(list.length);
+  const lastRow = list.length - (L.rows - 1) * L.cols;
+  list.forEach((t, k) => {
+    const r = Math.floor(k / L.cols), c = k % L.cols;
+    const inRow = r === L.rows - 1 ? lastRow : L.cols;
+    const offset = (W - (inRow * L.tw + (inRow - 1) * gap)) / 2 - gap; // center a short last row
+    const x = gap + offset + c * (L.tw + gap), y = gap + r * (L.th + gap);
+    // which note is sounding at time T
+    let i = T < 0 ? -1 : (t._i == null ? -1 : t._i);
+    if (T >= 0){ while (i + 1 < t.notes.length && t.notes[i + 1].t0 <= T) i++; t._i = i; }
+    const note = i >= 0 ? t.notes[i] : null;
+    const el = note ? T - note.t0 : Infinity;
+    const clipDur = t.sound.data.length / SR;
+    sg.save();
+    sg.beginPath(); sg.roundRect ? sg.roundRect(x, y, L.tw, L.th, 10) : sg.rect(x, y, L.tw, L.th); sg.clip();
+    sg.fillStyle = ST.tile; sg.fillRect(x, y, L.tw, L.th);
+    if (t.sound.video){
+      const v = t.sound.video, f = el < clipDur ? Math.min(v.frames.length - 1, Math.floor(el * VFPS)) : 0;
+      const img = v.frames[f], sc = Math.max(L.tw / v.w, L.th / v.h), dw = v.w * sc, dh = v.h * sc;
+      sg.drawImage(img, x + (L.tw - dw) / 2, y + (L.th - dh) / 2, dw, dh);
+      if (!(el < clipDur)){ sg.fillStyle = "rgba(13,16,24,.35)"; sg.fillRect(x, y, L.tw, L.th); }
+    } else {
+      const pulse = el < clipDur ? 1 - el / clipDur : 0;
+      sg.fillStyle = ST.hit; sg.globalAlpha = 0.25 + 0.75 * pulse;
+      sg.beginPath(); sg.arc(x + L.tw / 2, y + L.th / 2, Math.min(L.tw, L.th) * (0.16 + 0.1 * pulse), 0, Math.PI * 2); sg.fill();
+      sg.globalAlpha = 1;
+    }
+    // label
+    const fs = Math.max(14, Math.min(26, L.th / 11));
+    sg.font = `600 ${fs}px Inter, system-ui, sans-serif`;
+    const label = t.name + (el < clipDur && !t.drums ? "  " + noteName(note.midi) : "");
+    const tw = sg.measureText(label).width;
+    sg.fillStyle = "rgba(13,16,24,.7)"; sg.fillRect(x, y + L.th - fs * 1.9, tw + fs * 1.2, fs * 1.9);
+    sg.fillStyle = ST.ink; sg.fillText(label, x + fs * 0.6, y + L.th - fs * 0.6);
+    sg.restore();
+    // flash a border when a note hits
+    const flash = Math.max(0, 1 - el / 0.25);
+    if (flash > 0){ sg.strokeStyle = ST.hit; sg.globalAlpha = flash; sg.lineWidth = 6; sg.strokeRect(x + 3, y + 3, L.tw - 6, L.th - 6); sg.globalAlpha = 1; }
+  });
+}
+
+let recorder = null, recCancelled = false;
+function stop(){
+  if (playing){ try { playing.stop(); } catch (e){} playing = null; }
+  if (recorder && recorder.state !== "inactive"){ recCancelled = true; recorder.stop(); }
+  cancelAnimationFrame(raf); $("prog").style.width = "0"; $("stop").disabled = true;
+  drawStage(-1);
+}
+function audioCtx(){
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === "suspended") ctx.resume();
+  return ctx;
+}
+// play the rendered song and animate the grid; resolves when it ends
+function perform(ab, len, extraDest, onTick){
+  return new Promise(resolve => {
+    if (playing){ try { playing.stop(); } catch (e){} playing = null; }
+    cancelAnimationFrame(raf);
+    const c = audioCtx();
+    const s = c.createBufferSource(); s.buffer = ab; s.connect(c.destination);
+    if (extraDest) s.connect(extraDest);
+    const startAt = c.currentTime + 0.15, dur = len / SR;
+    tracks.forEach(t => { t._i = -1; });
+    s.onended = () => { if (playing === s){ playing = null; cancelAnimationFrame(raf); $("stop").disabled = true; $("prog").style.width = "0"; drawStage(-1); resolve(true); } else resolve(false); };
+    s.start(startAt); s.stop(startAt + dur); playing = s; $("stop").disabled = false;
+    const step = () => {
+      const T = c.currentTime - startAt;
+      drawStage(Math.max(0, T));
+      $("prog").style.width = Math.max(0, Math.min(100, T / dur * 100)) + "%";
+      if (onTick) onTick(T, dur);
+      if (playing === s) raf = requestAnimationFrame(step);
+    };
+    step();
+  });
+}
+$("play").onclick = () => withRender(({ ab, len }) => {
+  const silent = tracks.filter(t => !t.sound).length;
+  setStatus($("playStatus"), "Playing." + (silent ? ` ${silent} instrument${silent > 1 ? "s are" : " is"} silent because no sound was picked.` : ""));
+  perform(ab, len);
+});
+$("stop").onclick = () => { stop(); setStatus($("playStatus"), "Stopped."); };
+
+async function saveBlob(filename, blob){
+  const st = $("playStatus");
+  const dl = await getDownloads();
+  if (dl){
+    try { await dl.save({ filename, data: blob }); setStatus(st, `Saved ${filename}.`); }
+    catch (e){ setStatus(st, e && e.code === "declined" ? "Save cancelled." : "This view can't save files. Open the page in a browser to save.", !(e && e.code === "declined")); }
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  setStatus(st, `Saved ${filename}.`);
+}
+$("save").onclick = () => withRender(async ({ ab, len }) => {
+  const base = songName + "-remix", wav = encodeWav(ab.getChannelData(0).subarray(0, len));
+  // the artifact viewer only saves certain file types, so the WAV goes inside a zip there
+  if (await getDownloads()) await saveBlob(base + ".zip", zipOne(base + ".wav", wav));
+  else await saveBlob(base + ".wav", new Blob([wav], { type: "audio/wav" }));
+});
+$("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
+  const st = $("playStatus");
+  if (!window.MediaRecorder || !stage.captureStream){ setStatus(st, "This browser can't record video. Try Chrome or Edge.", true); return; }
+  const types = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
+  const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || "";
+  const ext = mime.startsWith("video/mp4") ? "mp4" : "webm";
+  const c = audioCtx(), dest = c.createMediaStreamDestination();
+  const stream = new MediaStream([...stage.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  const chunks = [];
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 6e6 } : undefined);
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const stopped = new Promise(r => { rec.onstop = r; });
+  stop(); recCancelled = false; recorder = rec;
+  rec.start(1000);
+  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const done = await perform(ab, len, dest, (T, dur) => {
+    if (T >= 0) setStatus(st, `Recording video ${fmt(T)} / ${fmt(dur)}. Keep this tab open and on screen until it finishes.`);
+  });
+  if (rec.state !== "inactive"){ await new Promise(r => setTimeout(r, 300)); rec.stop(); }
+  await stopped; recorder = null;
+  stream.getTracks().forEach(tr => tr.stop());
+  if (!done || recCancelled){ setStatus(st, "Recording stopped. Nothing was saved."); return; }
+  await saveBlob(`${songName}-dog-orchestra.${ext}`, new Blob(chunks, { type: mime || "video/webm" }));
+});
+drawStage(-1);
+
+/* ---------- WAV + ZIP ---------- */
+function encodeWav(x){
+  const n = x.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++){ const s = Math.max(-1, Math.min(1, x[i])); v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true); }
+  return new Uint8Array(buf);
+}
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b){ let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+function zipOne(name, data){
+  const nm = new TextEncoder().encode(name), crc = crc32(data), sz = data.length;
+  const loc = new Uint8Array(30 + nm.length), lv = new DataView(loc.buffer);
+  lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint32(14, crc, true);
+  lv.setUint32(18, sz, true); lv.setUint32(22, sz, true); lv.setUint16(26, nm.length, true); loc.set(nm, 30);
+  const cen = new Uint8Array(46 + nm.length), cv = new DataView(cen.buffer);
+  cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint32(16, crc, true);
+  cv.setUint32(20, sz, true); cv.setUint32(24, sz, true); cv.setUint16(28, nm.length, true); cen.set(nm, 46);
+  const end = new Uint8Array(22), ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, 1, true); ev.setUint16(10, 1, true);
+  ev.setUint32(12, cen.length, true); ev.setUint32(16, loc.length + sz, true);
+  return new Blob([loc, data, cen, end]);
+}
+})();
+</script>
+
+</body>
+</html>
