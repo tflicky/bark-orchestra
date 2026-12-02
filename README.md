@@ -6,7 +6,7 @@ Turn any MIDI song into a dog choir.
 2. For each instrument in the song, pick a sound or video, such as your dog barking.
 3. Press **Play**. Every note is played with your clip at the right pitch.
 
-If you pick videos, the page builds a grid with one tile per instrument. Each tile replays your dog's clip on every note. **Save video** records the grid with the music (MP4 in Chrome and Edge, WebM elsewhere). **Save audio** saves a WAV file.
+If you pick videos, the page builds a grid with one tile per instrument. Each tile replays your dog's clip on every note. **Save video** records the grid with the music (MP4 in Chrome and Edge, WebM elsewhere). **Save audio** saves a WAV file. **Save each instrument** saves a zip with one WAV per instrument, and the **WAV** button on an instrument saves just that one. These files are all the full song's length at the same levels as the full mix, so they line up in any audio editor.
 
 Everything runs in your browser. Your files are never uploaded.
 

@@ -134,6 +134,7 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
       <button id="stop" disabled>Stop</button>
       <button id="saveVideo" disabled>Save video</button>
       <button id="save" disabled>Save audio (WAV)</button>
+      <button id="saveStems" disabled title="One WAV file per instrument, all lined up, in a zip">Save each instrument</button>
       <label for="shape">Video shape <select id="shape">
         <option value="1280x720">Landscape 16:9</option>
         <option value="720x1280">Vertical 9:16 (phone)</option>
@@ -424,7 +425,12 @@ function renderAll(){
       };
       return ob;
     };
-    btns.append(octBtn(-1, "▼"), octBtn(1, "▲"), pl, b, x);
+    const sv = document.createElement("button"); sv.className = "oct"; sv.textContent = "WAV";
+    sv.title = t.sound ? "Save this instrument's audio" : "Pick a sound first to save this instrument";
+    sv.setAttribute("aria-label", "Save audio for " + t.name);
+    sv.disabled = !t.sound;
+    sv.onclick = () => saveStems([t]);
+    btns.append(octBtn(-1, "▼"), octBtn(1, "▲"), pl, sv, b, x);
     row.append(info, snd, btns);
     // drop a file right onto this instrument
     row.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); row.classList.add("dropover"); });
@@ -445,7 +451,7 @@ function renderAll(){
     $("askQ").textContent = `Pick a sound for ${tracks[asking].name}`;
   } else ask.hidden = true;
   const any = tracks.some(t => t.sound);
-  $("play").disabled = $("save").disabled = $("saveVideo").disabled = !any;
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = !any;
   if (!playing) drawStage(-1);
 }
 function nextAsk(){
@@ -504,13 +510,15 @@ document.addEventListener("drop", e => {
 });
 
 /* ---------- step 3: render, play, save ---------- */
-async function render(list){
+// opts.gain: use this level instead of making the loudest moment 0.95 (so separate instruments keep the
+// full mix's balance); opts.minLen: make the result at least this many samples (so they line up).
+async function render(list, opts = {}){
   const on = list || tracks.filter(t => t.sound);
   if (!on.length) throw new Error("none");
   const end = Math.max(...on.map(t => t.notes[t.notes.length - 1].t1));
   // Mix every note straight into one array. (Scheduling each note through the browser's
   // audio graph took ~13 s for a 1,000-note song; adding samples directly takes a fraction of a second.)
-  const d = new Float32Array(Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR));
+  const d = new Float32Array(Math.max(opts.minLen || 0, Math.ceil((end + MAX_SOUND_SEC + 0.5) * SR)));
   const add = (src, at, gain) => {
     const o = Math.round(at * SR), n = Math.min(src.length, d.length - o);
     for (let i = 0; i < n; i++) d[o + i] += src[i] * gain;
@@ -539,19 +547,49 @@ async function render(list){
   }
   const ab = new AudioBuffer({ length: d.length, sampleRate: SR, numberOfChannels: 1 });
   let peak = 0; for (let i = 0; i < d.length; i++) peak = Math.max(peak, Math.abs(d[i]));
-  if (peak > 0) for (let i = 0; i < d.length; i++) d[i] *= 0.95 / peak;
+  const g = opts.gain || (peak > 0 ? 0.95 / peak : 1);
+  for (let i = 0; i < d.length; i++) d[i] = Math.max(-1, Math.min(1, d[i] * g));
   ab.copyToChannel(d, 0);
   let last = d.length; while (last > SR && Math.abs(d[last - 1]) < 1e-4) last--;
-  return { ab, len: Math.min(d.length, last + Math.round(SR * 0.1)) };
+  return { ab, len: Math.min(d.length, last + Math.round(SR * 0.1)), peak };
+}
+// One WAV per instrument, each the full song's length and at the full mix's level, so they line up
+// and add back up to the full song in an audio editor.
+const fileSafe = s => s.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "instrument";
+async function saveStems(list){
+  const st = $("playStatus"), btns = ["play", "save", "saveVideo", "saveStems"];
+  btns.forEach(id => $(id).disabled = true);
+  setStatus(st, list.length > 1 ? "Building a file for each instrument…" : `Building ${list[0].name}'s audio…`);
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const full = await render();
+    const gain = full.peak > 0 ? 0.95 / full.peak : 1, used = new Set(), files = [];
+    for (const t of list){
+      const { ab } = await render([t], { gain, minLen: full.len });
+      let nm = `${songName}-${fileSafe(t.name)}`, k = 2;
+      while (used.has(nm)) nm = `${songName}-${fileSafe(t.name)}-${k++}`;
+      used.add(nm);
+      files.push({ name: nm + ".wav", data: encodeWav(ab.getChannelData(0).subarray(0, full.len)) });
+    }
+    // the artifact viewer only saves certain file types, so WAVs go inside a zip there
+    if (files.length === 1 && !(await getDownloads())) await saveBlob(files[0].name, new Blob([files[0].data], { type: "audio/wav" }));
+    else await saveBlob(files.length === 1 ? files[0].name.replace(/\.wav$/, ".zip") : songName + "-instruments.zip", zipFiles(files));
+  } catch (e){
+    console.error(e);
+    setStatus(st, e.message === "none" ? "Pick a sound for at least one instrument first." : "Something went wrong building the audio. Try shorter sound files.", true);
+  } finally {
+    const none = !tracks.some(t => t.sound);
+    btns.forEach(id => $(id).disabled = none);
+  }
 }
 async function withRender(fn, list){
   const st = $("playStatus");
   setStatus(st, list ? `Getting ${list[0].name} ready…` : "Building the song from your sounds…");
-  $("play").disabled = $("save").disabled = $("saveVideo").disabled = true;
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = true;
   await new Promise(r => setTimeout(r, 30));
   try { await fn(await render(list)); }
   catch (e){ console.error(e); setStatus(st, e.message === "none" ? "Pick a sound for at least one instrument first." : "Something went wrong building the song. Try shorter sound files.", true); }
-  finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = !tracks.some(t => t.sound); }
+  finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = !tracks.some(t => t.sound); }
 }
 /* the video grid: one tile per instrument that has a sound */
 const stage = $("stage"), sg = stage.getContext("2d");
@@ -735,6 +773,7 @@ $("save").onclick = () => withRender(async ({ ab, len }) => {
   if (await getDownloads()) await saveBlob(base + ".zip", zipOne(base + ".wav", wav));
   else await saveBlob(base + ".wav", new Blob([wav], { type: "audio/wav" }));
 });
+$("saveStems").onclick = () => saveStems(tracks.filter(t => t.sound));
 /* Frame-by-frame MP4: every video frame is drawn for an exact time and the audio is
    added with exact timestamps, so picture and sound line up. Faster than real time. */
 let exportCancel = false;
@@ -852,19 +891,26 @@ function encodeWav(x){
 }
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++){ let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(b){ let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
-function zipOne(name, data){
-  const nm = new TextEncoder().encode(name), crc = crc32(data), sz = data.length;
-  const loc = new Uint8Array(30 + nm.length), lv = new DataView(loc.buffer);
-  lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint32(14, crc, true);
-  lv.setUint32(18, sz, true); lv.setUint32(22, sz, true); lv.setUint16(26, nm.length, true); loc.set(nm, 30);
-  const cen = new Uint8Array(46 + nm.length), cv = new DataView(cen.buffer);
-  cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint32(16, crc, true);
-  cv.setUint32(20, sz, true); cv.setUint32(24, sz, true); cv.setUint16(28, nm.length, true); cen.set(nm, 46);
+// a plain (uncompressed) zip of [{name, data: Uint8Array}]
+function zipFiles(files){
+  const parts = [], cens = []; let off = 0;
+  for (const { name, data } of files){
+    const nm = new TextEncoder().encode(name), crc = crc32(data), sz = data.length;
+    const loc = new Uint8Array(30 + nm.length), lv = new DataView(loc.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint32(14, crc, true);
+    lv.setUint32(18, sz, true); lv.setUint32(22, sz, true); lv.setUint16(26, nm.length, true); loc.set(nm, 30);
+    const cen = new Uint8Array(46 + nm.length), cv = new DataView(cen.buffer);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint32(16, crc, true);
+    cv.setUint32(20, sz, true); cv.setUint32(24, sz, true); cv.setUint16(28, nm.length, true); cv.setUint32(42, off, true); cen.set(nm, 46);
+    parts.push(loc, data); cens.push(cen); off += loc.length + sz;
+  }
+  const cenLen = cens.reduce((s, c) => s + c.length, 0);
   const end = new Uint8Array(22), ev = new DataView(end.buffer);
-  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, 1, true); ev.setUint16(10, 1, true);
-  ev.setUint32(12, cen.length, true); ev.setUint32(16, loc.length + sz, true);
-  return new Blob([loc, data, cen, end]);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true);
+  ev.setUint32(12, cenLen, true); ev.setUint32(16, off, true);
+  return new Blob([...parts, ...cens, end], { type: "application/zip" });
 }
+const zipOne = (name, data) => zipFiles([{ name, data }]);
 })();
 </script>
 
