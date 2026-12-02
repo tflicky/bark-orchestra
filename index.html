@@ -138,6 +138,10 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
         <option value="720x1280">Vertical 9:16 (phone)</option>
         <option value="1080x1080">Square 1:1</option>
       </select></label>
+      <label for="fit">Tiles <select id="fit">
+        <option value="whole">Show the whole video</option>
+        <option value="fill">Fill tiles (crops edges)</option>
+      </select></label>
       <label for="staged"><input type="checkbox" id="staged"> Instruments appear when they first play</label>
     </div>
     <div class="prog"><div class="progbar" id="prog"></div></div>
@@ -148,6 +152,7 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
   <input type="file" id="soundInput" accept="audio/*,video/*,.mp3,.mp4,.m4a,.wav,.ogg,.webm,.mov" hidden>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js"></script>
 <script>
 (() => {
 "use strict";
@@ -203,7 +208,7 @@ async function extractFrames(file, start, dur){
   try {
     await once(v, "loadeddata", 15000);
     if (!v.videoWidth) return null;
-    const scale = Math.min(1, 480 / v.videoWidth), w = Math.round(v.videoWidth * scale), h = Math.round(v.videoHeight * scale);
+    const scale = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight)), w = Math.round(v.videoWidth * scale), h = Math.round(v.videoHeight * scale);
     const n = Math.max(1, Math.ceil(dur * VFPS)), frames = [];
     for (let i = 0; i < n; i++){
       const tt = Math.min(v.duration - 0.01, start + i / VFPS);
@@ -507,15 +512,19 @@ async function withRender(fn, list){
 /* the video grid: one tile per instrument that has a sound */
 const stage = $("stage"), sg = stage.getContext("2d");
 const ST = { bg: "#0d1018", tile: "#1a1f2c", ink: "#e8ecf5", muted: "#97a0b6", hit: "#d6e84a" };
-function layout(n){
+// Pick the grid that shows the clips as big as possible. `a` is the clips' width/height.
+// In "whole" mode tiles take the clips' own shape, so nothing is cropped.
+function layout(n, a, fill){
   const W = stage.width, H = stage.height, gap = 8;
   let best = null;
   for (let cols = 1; cols <= n; cols++){
     const rows = Math.ceil(n / cols);
-    const tw = (W - gap * (cols + 1)) / cols, th = (H - gap * (rows + 1)) / rows;
-    const s = Math.min(tw, th * 4 / 3); // prefer tiles near 4:3
+    let tw = (W - gap * (cols + 1)) / cols, th = (H - gap * (rows + 1)) / rows;
+    const cw = Math.min(tw, th * a), ch = cw / a, s = cw * ch;
+    if (!fill){ tw = cw; th = ch; }
     if (!best || s > best.s) best = { cols, rows, tw, th, s };
   }
+  best.gy = (H - (best.rows * best.th + (best.rows - 1) * gap)) / 2;
   return best;
 }
 function drawStage(T){
@@ -530,13 +539,16 @@ function drawStage(T){
     sg.fillText(tracks.length ? "Pick a sound or video for an instrument to see it here" : "Load a MIDI file to start", W / 2, H / 2);
     sg.textAlign = "left"; return;
   }
-  const L = layout(list.length);
+  const fill = $("fit").value === "fill";
+  const vids = list.filter(t => t.sound.video).map(t => t.sound.video.w / t.sound.video.h);
+  const aspect = vids.length ? vids.reduce((s, v) => s + v, 0) / vids.length : 4 / 3;
+  const L = layout(list.length, aspect, fill);
   const lastRow = list.length - (L.rows - 1) * L.cols;
   list.forEach((t, k) => {
     const r = Math.floor(k / L.cols), c = k % L.cols;
     const inRow = r === L.rows - 1 ? lastRow : L.cols;
-    const offset = (W - (inRow * L.tw + (inRow - 1) * gap)) / 2 - gap; // center a short last row
-    const x = gap + offset + c * (L.tw + gap), y = gap + r * (L.th + gap);
+    const x = (W - (inRow * L.tw + (inRow - 1) * gap)) / 2 + c * (L.tw + gap); // rows are centered
+    const y = L.gy + r * (L.th + gap);
     // which note is sounding at time T (when one instrument plays solo, the others stay still)
     const Tt = solo && solo !== t ? -1 : T;
     let i = Tt < 0 ? -1 : (t._i == null ? -1 : t._i);
@@ -551,7 +563,16 @@ function drawStage(T){
     sg.fillStyle = ST.tile; sg.fillRect(x, y, L.tw, L.th);
     if (t.sound.video){
       const v = t.sound.video, f = el < clipDur ? Math.min(v.frames.length - 1, Math.floor(el * VFPS)) : 0;
-      const img = v.frames[f], sc = Math.max(L.tw / v.w, L.th / v.h), dw = v.w * sc, dh = v.h * sc;
+      const img = v.frames[f];
+      const cover = Math.max(L.tw / v.w, L.th / v.h), contain = Math.min(L.tw / v.w, L.th / v.h);
+      if (!fill && Math.abs(cover - contain) > 0.01){
+        // a clip of a different shape: blurred copy behind, whole clip on top
+        const bw = v.w * cover, bh = v.h * cover;
+        sg.filter = "blur(18px) brightness(.55)";
+        sg.drawImage(img, x + (L.tw - bw) / 2, y + (L.th - bh) / 2, bw, bh);
+        sg.filter = "none";
+      }
+      const sc = fill ? cover : contain, dw = v.w * sc, dh = v.h * sc;
       sg.drawImage(img, x + (L.tw - dw) / 2, y + (L.th - dh) / 2, dw, dh);
       if (!(el < clipDur)){ sg.fillStyle = "rgba(13,16,24,.35)"; sg.fillRect(x, y, L.tw, L.th); }
     } else {
@@ -582,11 +603,13 @@ function setShape(){
   if (!playing) drawStage(-1);
 }
 $("shape").addEventListener("change", setShape);
+$("fit").addEventListener("change", () => { if (!playing) drawStage(-1); });
 
 let recorder = null, recCancelled = false;
 function stop(){
   if (playing){ try { playing.stop(); } catch (e){} playing = null; }
   if (recorder && recorder.state !== "inactive"){ recCancelled = true; recorder.stop(); }
+  exportCancel = true;
   cancelAnimationFrame(raf); $("prog").style.width = "0"; $("stop").disabled = true;
   if (solo){ solo = null; renderAll(); } else drawStage(-1);
 }
@@ -614,8 +637,10 @@ function perform(ab, len, extraDest, onTick){
     tracks.forEach(t => { t._i = -1; });
     s.onended = () => { if (playing === s){ playing = null; cancelAnimationFrame(raf); $("stop").disabled = true; $("prog").style.width = "0"; drawStage(-1); resolve(true); } else resolve(false); };
     s.start(startAt); s.stop(startAt + dur); playing = s; $("stop").disabled = false;
+    // the picture waits for the speakers' delay so what you see matches what you hear
+    const lat = extraDest ? 0 : (c.outputLatency || c.baseLatency || 0);
     const step = () => {
-      const T = c.currentTime - startAt;
+      const T = c.currentTime - startAt - lat;
       drawStage(Math.max(0, T));
       $("prog").style.width = Math.max(0, Math.min(100, T / dur * 100)) + "%";
       if (onTick) onTick(T, dur);
@@ -652,8 +677,86 @@ $("save").onclick = () => withRender(async ({ ab, len }) => {
   if (await getDownloads()) await saveBlob(base + ".zip", zipOne(base + ".wav", wav));
   else await saveBlob(base + ".wav", new Blob([wav], { type: "audio/wav" }));
 });
+/* Frame-by-frame MP4: every video frame is drawn for an exact time and the audio is
+   added with exact timestamps, so picture and sound line up. Faster than real time. */
+let exportCancel = false;
+const tick = () => new Promise(r => { const ch = new MessageChannel(); ch.port1.onmessage = () => r(); ch.port2.postMessage(0); });
+function resampleTo(x, from, to){
+  const n = Math.round(x.length * to / from), y = new Float32Array(n), k = from / to;
+  for (let i = 0; i < n; i++){ const p = i * k, i0 = p | 0, f = p - i0; y[i] = (x[i0] || 0) + ((x[i0 + 1] || 0) - (x[i0] || 0)) * f; }
+  return y;
+}
+async function exportMp4(ab, len, onProgress){
+  if (!window.VideoEncoder || !window.AudioEncoder || !window.Mp4Muxer) return null;
+  const W = stage.width, H = stage.height, FPS = 30;
+  let vcfg = null;
+  for (const codec of ["avc1.640028", "avc1.4d0028", "avc1.42002a"]){
+    const cfg = { codec, width: W, height: H, bitrate: 8e6, framerate: FPS };
+    try { if ((await VideoEncoder.isConfigSupported(cfg)).supported){ vcfg = cfg; break; } } catch (e){}
+  }
+  if (!vcfg) return null;
+  let acfg = { codec: "mp4a.40.2", numberOfChannels: 1, sampleRate: SR, bitrate: 160000 }, amux = "aac", asr = SR;
+  const ok = async c => { try { return (await AudioEncoder.isConfigSupported(c)).supported; } catch (e){ return false; } };
+  if (!(await ok(acfg))){
+    acfg = { codec: "opus", numberOfChannels: 1, sampleRate: 48000, bitrate: 160000 }; amux = "opus"; asr = 48000;
+    if (!(await ok(acfg))) return null;
+  }
+  const muxer = new Mp4Muxer.Muxer({
+    target: new Mp4Muxer.ArrayBufferTarget(),
+    video: { codec: "avc", width: W, height: H, frameRate: FPS },
+    audio: { codec: amux, numberOfChannels: 1, sampleRate: asr },
+    fastStart: "in-memory", firstTimestampBehavior: "offset"
+  });
+  let fail = null;
+  const ve = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: e => { fail = e; } });
+  ve.configure(vcfg);
+  const ae = new AudioEncoder({ output: (c, m) => muxer.addAudioChunk(c, m), error: e => { fail = e; } });
+  ae.configure(acfg);
+  // audio, in 1-second pieces with exact timestamps
+  let pcm = ab.getChannelData(0).subarray(0, len);
+  if (asr !== SR) pcm = resampleTo(pcm, SR, asr);
+  for (let s = 0; s < pcm.length; s += asr){
+    const part = pcm.slice(s, Math.min(pcm.length, s + asr));
+    const ad = new AudioData({ format: "f32-planar", sampleRate: asr, numberOfFrames: part.length, numberOfChannels: 1, timestamp: Math.round(s * 1e6 / asr), data: part });
+    ae.encode(ad); ad.close();
+  }
+  // video, one frame at a time
+  const dur = len / SR, frames = Math.ceil(dur * FPS);
+  tracks.forEach(t => { t._i = -1; });
+  for (let i = 0; i < frames; i++){
+    if (exportCancel) break;
+    if (fail) throw fail;
+    drawStage(i / FPS);
+    const vf = new VideoFrame(stage, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+    ve.encode(vf, { keyFrame: i % (FPS * 2) === 0 }); vf.close();
+    while (ve.encodeQueueSize > 6) await tick();
+    if (i % 5 === 0){ onProgress(i / frames, i / FPS, dur); await tick(); }
+  }
+  await ve.flush(); await ae.flush();
+  ve.close(); ae.close();
+  if (fail) throw fail;
+  if (exportCancel) return "cancelled";
+  muxer.finalize();
+  return new Blob([muxer.target.buffer], { type: "video/mp4" });
+}
 $("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
   const st = $("playStatus");
+  const tag = { "720x1280": "-vertical", "1080x1080": "-square" }[$("shape").value] || "";
+  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  stop(); exportCancel = false;
+  $("shape").disabled = $("fit").disabled = true; $("stop").disabled = false;
+  let blob = null;
+  try {
+    blob = await exportMp4(ab, len, (p, t, dur) => {
+      $("prog").style.width = (p * 100) + "%";
+      setStatus(st, `Making the video: ${fmt(t)} of ${fmt(dur)} done.`);
+    });
+  } catch (e){ console.error(e); blob = null; }
+  finally { $("shape").disabled = $("fit").disabled = false; $("stop").disabled = true; $("prog").style.width = "0"; tracks.forEach(t => { t._i = -1; }); drawStage(-1); }
+  if (blob === "cancelled"){ setStatus(st, "Stopped. Nothing was saved."); return; }
+  if (blob){ await saveBlob(`${songName}-dog-orchestra${tag}.mp4`, blob); return; }
+  // this browser can't build the video frame by frame: record it live instead
+  setStatus(st, "Recording the video live instead…");
   if (!window.MediaRecorder || !stage.captureStream){ setStatus(st, "This browser can't record video. Try Chrome or Edge.", true); return; }
   const types = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   const mime = types.find(t => MediaRecorder.isTypeSupported(t)) || "";
@@ -667,7 +770,6 @@ $("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
   stop(); recCancelled = false; recorder = rec;
   $("shape").disabled = true;
   rec.start(1000);
-  const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const done = await perform(ab, len, dest, (T, dur) => {
     if (T >= 0) setStatus(st, `Recording video ${fmt(T)} / ${fmt(dur)}. Keep this tab open and on screen until it finishes.`);
   });
@@ -675,7 +777,6 @@ $("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
   await stopped; recorder = null; $("shape").disabled = false;
   stream.getTracks().forEach(tr => tr.stop());
   if (!done || recCancelled){ setStatus(st, "Recording stopped. Nothing was saved."); return; }
-  const tag = { "720x1280": "-vertical", "1080x1080": "-square" }[$("shape").value] || "";
   await saveBlob(`${songName}-dog-orchestra${tag}.${ext}`, new Blob(chunks, { type: mime || "video/webm" }));
 });
 drawStage(-1);
