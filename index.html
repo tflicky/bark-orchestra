@@ -78,7 +78,13 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .inst button.on{background:var(--ball);color:var(--ball-ink);border-color:var(--ball)}
 .inst.dropover{outline:2px dashed var(--accent);outline-offset:-2px;background:var(--sunk);border-radius:8px}
 @media (max-width:560px){.inst{grid-template-columns:minmax(0,1fr) auto}.inst .snd{grid-column:1/-1;grid-row:2}}
-#stage{width:100%;max-width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#0d1018;display:block}
+#stage{width:100%;max-width:100%;aspect-ratio:16/9;height:auto;border-radius:10px;background:#0d1018;display:block;margin:0 auto}
+#stage.tall{width:auto;height:min(70vh,620px)}
+label{font-size:.85rem;color:var(--muted);display:inline-flex;align-items:center;gap:8px}
+select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:6px 8px}
+.inst .nm input{font:inherit;font-weight:600;color:var(--ink);background:transparent;border:1px solid transparent;border-radius:6px;padding:2px 6px;margin-left:-7px;width:100%;min-width:0}
+.inst .nm input:hover{border-color:var(--line)}
+.inst .nm input:focus{border-color:var(--accent);background:var(--surface);outline:none}
 .prog{height:6px;background:var(--sunk);border-radius:3px;overflow:hidden}
 .progbar{height:100%;width:0;background:var(--accent)}
 .status{font-size:.85rem;color:var(--muted);min-height:1.3em;margin:0}
@@ -127,6 +133,11 @@ button:disabled{opacity:.45;cursor:not-allowed}
       <button id="stop" disabled>Stop</button>
       <button id="saveVideo" disabled>Save video</button>
       <button id="save" disabled>Save audio (WAV)</button>
+      <label for="shape">Video shape <select id="shape">
+        <option value="1280x720">Landscape 16:9</option>
+        <option value="720x1280">Vertical 9:16 (phone)</option>
+        <option value="1080x1080">Square 1:1</option>
+      </select></label>
     </div>
     <div class="prog"><div class="progbar" id="prog"></div></div>
     <p class="status" id="playStatus">Instruments you skip stay silent.</p>
@@ -341,7 +352,17 @@ function renderAll(){
   tracks.forEach((t, i) => {
     const row = document.createElement("div"); row.className = "inst" + (i === asking ? " cur" : "");
     const info = document.createElement("div");
-    const nm = document.createElement("div"); nm.className = "nm"; nm.textContent = t.name;
+    const nm = document.createElement("div"); nm.className = "nm";
+    const ni = document.createElement("input"); ni.type = "text"; ni.value = t.name; ni.id = "name-" + i;
+    ni.maxLength = 40; ni.title = "Click to rename"; ni.setAttribute("aria-label", "Instrument name");
+    ni.oninput = () => {
+      t.name = ni.value.trim() || "Instrument " + (tracks.indexOf(t) + 1);
+      if (tracks[asking] === t) $("askQ").textContent = `Pick a sound for ${t.name}`;
+      if (!playing) drawStage(-1);
+    };
+    ni.onkeydown = e => { if (e.key === "Enter") ni.blur(); };
+    ni.onblur = () => { ni.value = t.name; };
+    nm.appendChild(ni);
     const meta = document.createElement("div"); meta.className = "meta";
     meta.textContent = `${t.notes.length} notes · ` + (t.drums ? "drums" : `${noteName(t.lo)}–${noteName(t.hi)}`);
     info.append(nm, meta);
@@ -547,6 +568,15 @@ function drawStage(T){
   });
 }
 
+function setShape(){
+  const [w, h] = $("shape").value.split("x").map(Number);
+  stage.width = w; stage.height = h;
+  stage.style.aspectRatio = `${w} / ${h}`;
+  stage.classList.toggle("tall", h >= w);
+  if (!playing) drawStage(-1);
+}
+$("shape").addEventListener("change", setShape);
+
 let recorder = null, recCancelled = false;
 function stop(){
   if (playing){ try { playing.stop(); } catch (e){} playing = null; }
@@ -629,16 +659,18 @@ $("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   const stopped = new Promise(r => { rec.onstop = r; });
   stop(); recCancelled = false; recorder = rec;
+  $("shape").disabled = true;
   rec.start(1000);
   const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const done = await perform(ab, len, dest, (T, dur) => {
     if (T >= 0) setStatus(st, `Recording video ${fmt(T)} / ${fmt(dur)}. Keep this tab open and on screen until it finishes.`);
   });
   if (rec.state !== "inactive"){ await new Promise(r => setTimeout(r, 300)); rec.stop(); }
-  await stopped; recorder = null;
+  await stopped; recorder = null; $("shape").disabled = false;
   stream.getTracks().forEach(tr => tr.stop());
   if (!done || recCancelled){ setStatus(st, "Recording stopped. Nothing was saved."); return; }
-  await saveBlob(`${songName}-dog-orchestra.${ext}`, new Blob(chunks, { type: mime || "video/webm" }));
+  const tag = { "720x1280": "-vertical", "1080x1080": "-square" }[$("shape").value] || "";
+  await saveBlob(`${songName}-dog-orchestra${tag}.${ext}`, new Blob(chunks, { type: mime || "video/webm" }));
 });
 drawStage(-1);
 
