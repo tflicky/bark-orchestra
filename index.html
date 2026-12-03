@@ -715,7 +715,9 @@ function drawStage(T){
     sg.beginPath(); sg.roundRect ? sg.roundRect(x, y, L.w, L.h, 10) : sg.rect(x, y, L.w, L.h); sg.clip();
     sg.fillStyle = ST.tile; sg.fillRect(x, y, L.w, L.h);
     if (t.sound.video){
-      const v = t.sound.video, f = el < clipDur ? Math.min(v.frames.length - 1, Math.floor(el * VFPS)) : 0;
+      // during a note the clip plays; after it, the clip holds its last frame (no jump back, no dimming)
+      const v = t.sound.video, last = v.frames.length - 1;
+      const f = el < clipDur ? Math.min(last, Math.floor(el * VFPS)) : note ? Math.min(last, Math.floor(clipDur * VFPS)) : 0;
       const img = v.frames[f];
       const C = cropOf(v), cover = Math.max(L.w / C.w, L.h / C.h), contain = Math.min(L.w / C.w, L.h / C.h);
       if (!fill && Math.abs(cover - contain) > 0.01){
@@ -724,11 +726,11 @@ function drawStage(T){
       }
       const sc = fill ? cover : contain, dw = C.w * sc, dh = C.h * sc;
       sg.drawImage(img, C.x, C.y, C.w, C.h, x + (L.w - dw) / 2, y + (L.h - dh) / 2, dw, dh);
-      if (!(el < clipDur)){ sg.fillStyle = "rgba(13,16,24,.35)"; sg.fillRect(x, y, L.w, L.h); }
     } else {
       const pulse = el < clipDur ? 1 - el / clipDur : 0;
-      sg.fillStyle = ST.hit; sg.globalAlpha = fa * (0.25 + 0.75 * pulse);
-      sg.beginPath(); sg.arc(x + L.w / 2, y + L.h / 2, Math.min(L.w, L.h) * (0.16 + 0.1 * pulse), 0, Math.PI * 2); sg.fill();
+      // a sound without video: a gentle swell on each note instead of a flash
+      sg.fillStyle = ST.hit; sg.globalAlpha = fa * (0.55 + 0.25 * pulse);
+      sg.beginPath(); sg.arc(x + L.w / 2, y + L.h / 2, Math.min(L.w, L.h) * (0.18 + 0.03 * pulse), 0, Math.PI * 2); sg.fill();
       sg.globalAlpha = fa;
     }
     // label
