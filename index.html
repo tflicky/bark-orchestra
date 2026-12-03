@@ -64,7 +64,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .ask button:not(.primary){background:transparent;color:var(--ball-ink)}
 .ask button.primary{background:var(--ball-ink);color:var(--ball);border-color:var(--ball-ink)}
 .list{display:flex;flex-direction:column}
-.inst{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.inst{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,38%);gap:6px 14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .inst:first-child{border-top:0}
 .inst.cur{background:linear-gradient(90deg,var(--sunk),transparent);border-radius:8px}
 .inst .nm{font-weight:600;overflow-wrap:anywhere}
@@ -72,7 +72,7 @@ button:disabled{opacity:.45;cursor:not-allowed}
 .inst .snd{font-family:var(--mono);font-size:.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .inst .snd.none{color:var(--muted)}
 .inst button{padding:5px 11px;font-size:.82rem}
-.inst .btns{display:flex;gap:6px;align-items:center}
+.inst .btns{display:flex;flex-wrap:wrap;gap:6px;align-items:center;grid-column:1/-1}
 .inst .btns .oct{padding-left:9px;padding-right:9px;font-size:11px}
 .inst .x{padding:5px 10px;font-size:.95rem;line-height:1}
 .inst .x:hover{border-color:var(--err);color:var(--err)}
@@ -164,7 +164,8 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
       <button id="stop" disabled>Stop</button>
       <button id="saveVideo" disabled>Save video</button>
       <button id="save" disabled>Save audio (WAV)</button>
-      <button id="saveStems" disabled title="One WAV file per instrument, all lined up, in a zip">Save each instrument</button>
+      <button id="saveStems" disabled title="One WAV file per instrument, all lined up, in a zip">Save each instrument (audio)</button>
+      <button id="saveStemVids" disabled title="One MP4 per instrument with only its own dog and sound, all lined up, in a zip">Save each instrument (video)</button>
       <label for="shape">Video shape <select id="shape">
         <option value="1280x720">Landscape 16:9</option>
         <option value="720x1280">Vertical 9:16 (phone)</option>
@@ -196,7 +197,7 @@ const $ = id => document.getElementById(id);
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 function setStatus(el, msg, err){ el.textContent = msg; el.classList.toggle("err", !!err); }
 
-let tileOrder = [], pickedTile = null, lastTiles = [];
+let tileOrder = [], pickedTile = null, lastTiles = [], onlyTrack = null;
 let tracks = [], songName = "song", asking = -1, pickFor = -1, solo = null;
 let ctx = null, playing = null, raf = 0;
 
@@ -462,7 +463,12 @@ function renderAll(){
     sv.setAttribute("aria-label", "Save audio for " + t.name);
     sv.disabled = !t.sound;
     sv.onclick = () => saveStems([t]);
-    const items = [octBtn(-1, "▼"), octBtn(1, "▲"), pl, sv];
+    const mv = document.createElement("button"); mv.className = "oct"; mv.textContent = "MP4";
+    mv.title = t.sound ? "Save a video of just this instrument" : "Pick a sound first to save this instrument";
+    mv.setAttribute("aria-label", "Save video for " + t.name);
+    mv.disabled = !t.sound;
+    mv.onclick = () => saveStemVideos([t]);
+    const items = [octBtn(-1, "▼"), octBtn(1, "▲"), pl, sv, mv];
     if (t.sound && t.sound.video){
       const cb = document.createElement("button"); cb.textContent = "Crop";
       if (t.sound.video.crop) cb.classList.add("on");
@@ -491,7 +497,7 @@ function renderAll(){
     $("askQ").textContent = `Pick a sound for ${tracks[asking].name}`;
   } else ask.hidden = true;
   const any = tracks.some(t => t.sound);
-  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = !any;
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = $("saveStemVids").disabled = !any;
   if (!playing) drawStage(-1);
 }
 function nextAsk(){
@@ -597,7 +603,7 @@ async function render(list, opts = {}){
 // and add back up to the full song in an audio editor.
 const fileSafe = s => s.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "instrument";
 async function saveStems(list){
-  const st = $("playStatus"), btns = ["play", "save", "saveVideo", "saveStems"];
+  const st = $("playStatus"), btns = ["play", "save", "saveVideo", "saveStems", "saveStemVids"];
   btns.forEach(id => $(id).disabled = true);
   setStatus(st, list.length > 1 ? "Building a file for each instrument…" : `Building ${list[0].name}'s audio…`);
   await new Promise(r => setTimeout(r, 30));
@@ -625,11 +631,11 @@ async function saveStems(list){
 async function withRender(fn, list){
   const st = $("playStatus");
   setStatus(st, list ? `Getting ${list[0].name} ready…` : "Building the song from your sounds…");
-  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = true;
+  $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = $("saveStemVids").disabled = true;
   await new Promise(r => setTimeout(r, 30));
   try { await fn(await render(list)); }
   catch (e){ console.error(e); setStatus(st, e.message === "none" ? "Pick a sound for at least one instrument first." : "Something went wrong building the song. Try shorter sound files.", true); }
-  finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = !tracks.some(t => t.sound); }
+  finally { $("play").disabled = $("save").disabled = $("saveVideo").disabled = $("saveStems").disabled = $("saveStemVids").disabled = !tracks.some(t => t.sound); }
 }
 /* the video grid: one tile per instrument that has a sound */
 const stage = $("stage"), sg = stage.getContext("2d");
@@ -683,8 +689,8 @@ function layout(n, a){
 function drawStage(T){
   const W = stage.width, H = stage.height, gap = 8;
   sg.fillStyle = ST.bg; sg.fillRect(0, 0, W, H);
-  const staged = $("staged").checked && T >= 0;
-  let list = tracks.filter(t => t.sound);
+  const staged = $("staged").checked && T >= 0 && !onlyTrack;
+  let list = onlyTrack ? [onlyTrack] : tracks.filter(t => t.sound);
   // the person's own tile order, once they have swapped any; new instruments go at the end
   if (tileOrder.length){ list = tileOrder.filter(t => list.includes(t)).concat(list.filter(t => !tileOrder.includes(t))); }
   $("swapHint").hidden = list.length < 2;
@@ -1095,6 +1101,58 @@ $("saveVideo").onclick = () => withRender(async ({ ab, len }) => {
   if (!done || recCancelled){ setStatus(st, "Recording stopped. Nothing was saved."); return; }
   await saveBlob(`${songName}-dog-orchestra${tag}.${ext}`, new Blob(chunks, { type: mime || "video/webm" }));
 });
+
+// One video per instrument: just its own tile filling the frame, with just its own sound. Each one is
+// the whole song's length at the full mix's level, so they line up in a video editor.
+async function saveStemVideos(list){
+  const st = $("playStatus"), btns = ["play", "save", "saveVideo", "saveStems", "saveStemVids"];
+  if (!window.VideoEncoder || !window.AudioEncoder || !window.Mp4Muxer){ setStatus(st, "Saving each instrument's video needs Chrome or Edge.", true); return; }
+  const tag = { "720x1280": "-vertical", "1080x1080": "-square" }[$("shape").value] || "";
+  stop(); exportCancel = false;
+  btns.forEach(id => $(id).disabled = true);
+  $("shape").disabled = $("fit").disabled = true; $("stop").disabled = false;
+  const files = [], used = new Set();
+  let cancelled = false, failed = false;
+  try {
+    setStatus(st, "Building the audio…");
+    await new Promise(r => setTimeout(r, 30));
+    const full = await render();
+    const gain = full.peak > 0 ? 0.95 / full.peak : 1;
+    for (let k = 0; k < list.length; k++){
+      const t = list[k];
+      const { ab } = await render([t], { gain, minLen: full.len });
+      onlyTrack = t;
+      const which = list.length > 1 ? ` (${k + 1} of ${list.length})` : "";
+      const blob = await exportMp4(ab, full.len, (p, sec, dur) => {
+        $("prog").style.width = ((k + p) / list.length * 100) + "%";
+        setStatus(st, `Making ${t.name}'s video${which}: ${clock(sec)} of ${clock(dur)} done.`);
+      });
+      onlyTrack = null;
+      if (blob === "cancelled"){ cancelled = true; break; }
+      if (!blob){ failed = true; break; }
+      let nm = `${songName}-${fileSafe(t.name)}${tag}`, n = 2;
+      while (used.has(nm)) nm = `${songName}-${fileSafe(t.name)}${tag}-${n++}`;
+      used.add(nm);
+      files.push({ name: nm + ".mp4", blob });
+    }
+  } catch (e){ console.error(e); failed = true; }
+  finally {
+    onlyTrack = null; tracks.forEach(t => { t._i = -1; });
+    $("shape").disabled = $("fit").disabled = false; $("stop").disabled = true; $("prog").style.width = "0";
+    const none = !tracks.some(t => t.sound); btns.forEach(id => $(id).disabled = none);
+    drawStage(-1);
+  }
+  if (cancelled){ setStatus(st, "Stopped. Nothing was saved."); return; }
+  if (failed){ setStatus(st, "Something went wrong making the video. Try Chrome or Edge, or shorter clips.", true); return; }
+  if (files.length === 1) await saveBlob(files[0].name, files[0].blob);
+  else {
+    setStatus(st, "Packing the videos into a zip…");
+    const parts = [];
+    for (const f of files) parts.push({ name: f.name, data: new Uint8Array(await f.blob.arrayBuffer()) });
+    await saveBlob(`${songName}-instrument-videos${tag}.zip`, zipFiles(parts));
+  }
+}
+$("saveStemVids").onclick = () => saveStemVideos(tracks.filter(t => t.sound));
 drawStage(-1);
 
 /* ---------- WAV + ZIP ---------- */
