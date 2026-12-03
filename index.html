@@ -742,7 +742,7 @@ function drawStage(T){
     // label
     const fs = Math.max(14, Math.min(26, L.h / 11));
     sg.font = `600 ${fs}px Inter, system-ui, sans-serif`;
-    const label = t.name;
+    const label = t.name + (el < clipDur && !t.drums ? "  " + noteName(note.midi) : ""); // the note it is barking right now
     const tw = sg.measureText(label).width;
     sg.fillStyle = "rgba(13,16,24,.7)"; sg.fillRect(x, y + L.h - fs * 1.9, tw + fs * 1.2, fs * 1.9);
     sg.fillStyle = ST.ink; sg.fillText(label, x + fs * 0.6, y + L.h - fs * 0.6);
