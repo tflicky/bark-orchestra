@@ -177,6 +177,7 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
       <label for="staged"><input type="checkbox" id="staged"> Instruments appear when they first play</label>
     </div>
     <div class="prog"><div class="progbar" id="prog"></div></div>
+    <p class="hint" id="swapHint" hidden>Drag a tile onto another to swap them, or click one tile and then another.</p>
     <p class="status" id="playStatus">Instruments you skip stay silent.</p>
   </section>
 
@@ -195,6 +196,7 @@ const $ = id => document.getElementById(id);
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 function setStatus(el, msg, err){ el.textContent = msg; el.classList.toggle("err", !!err); }
 
+let tileOrder = [], pickedTile = null, lastTiles = [];
 let tracks = [], songName = "song", asking = -1, pickFor = -1, solo = null;
 let ctx = null, playing = null, raf = 0;
 
@@ -385,7 +387,7 @@ async function loadMidi(file){
     stop();
     const parsed = parseMidi(await file.arrayBuffer());
     if (!parsed.length) throw new Error("no notes");
-    tracks = parsed;
+    tracks = parsed; tileOrder = []; pickedTile = null;
     songName = file.name.replace(/\.[^.]+$/, "").replace(/[^\w-]+/g, "-").toLowerCase() || "song";
     const len = Math.max(...tracks.map(t => t.notes[t.notes.length - 1].t1));
     $("midiName").textContent = file.name;
@@ -683,6 +685,9 @@ function drawStage(T){
   sg.fillStyle = ST.bg; sg.fillRect(0, 0, W, H);
   const staged = $("staged").checked && T >= 0;
   let list = tracks.filter(t => t.sound);
+  // the person's own tile order, once they have swapped any; new instruments go at the end
+  if (tileOrder.length){ list = tileOrder.filter(t => list.includes(t)).concat(list.filter(t => !tileOrder.includes(t))); }
+  $("swapHint").hidden = list.length < 2;
   // with the toggle on, a tile joins the grid at its instrument's first note
   if (staged){ list = list.filter(t => t.notes[0].t0 <= T); if (!list.length) return; }
   if (!list.length){
@@ -694,6 +699,7 @@ function drawStage(T){
   const vids = list.filter(t => t.sound.video).map(t => { const C = cropOf(t.sound.video); return C.w / C.h; });
   const aspect = vids.length ? vids.reduce((s, v) => s + v, 0) / vids.length : 4 / 3;
   const tiles = layout(list.length, aspect);
+  lastTiles = list.map((t, k) => ({ t, ...tiles[k] }));
   list.forEach((t, k) => {
     const L = tiles[k], x = L.x, y = L.y;
     // which note is sounding at time T (when one instrument plays solo, the others stay still)
@@ -834,6 +840,70 @@ $("cropDone").onclick = () => {
   setStatus($("soundStatus"), whole ? `${cropT.name} shows the whole video.` : `${cropT.name}'s video is cropped.`);
 };
 cropDlg.addEventListener("close", () => { drag = null; });
+
+
+/* ---------- rearrange tiles: drag one onto another (or click one, then another) to swap ---------- */
+let tileDrag = null;
+function stagePoint(e){
+  const r = stage.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * stage.width / r.width, y: (e.clientY - r.top) * stage.height / r.height };
+}
+const tileAt = p => lastTiles.find(R => p.x >= R.x && p.x <= R.x + R.w && p.y >= R.y && p.y <= R.y + R.h);
+function outlineTile(R, color, dash){
+  sg.save(); sg.strokeStyle = color; sg.lineWidth = 6; if (dash) sg.setLineDash([18, 12]);
+  sg.strokeRect(R.x + 3, R.y + 3, R.w - 6, R.h - 6); sg.restore();
+}
+function drawArrange(p){
+  drawStage(-1);
+  const from = tileDrag && tileDrag.moved ? lastTiles.find(R => R.t === tileDrag.t) : pickedTile && lastTiles.find(R => R.t === pickedTile);
+  if (from){ sg.save(); sg.fillStyle = "rgba(13,16,24,.55)"; sg.fillRect(from.x, from.y, from.w, from.h); sg.restore(); outlineTile(from, ST.hit, true); }
+  if (tileDrag && tileDrag.moved && p){
+    const over = tileAt(p);
+    if (over && over.t !== tileDrag.t) outlineTile(over, ST.hit);
+    const fs = 26; sg.font = `600 ${fs}px Inter, system-ui, sans-serif`;
+    const tw = sg.measureText(tileDrag.t.name).width;
+    sg.fillStyle = ST.hit; sg.fillRect(p.x - tw / 2 - 14, p.y - fs, tw + 28, fs * 1.8);
+    sg.fillStyle = "#10131c"; sg.fillText(tileDrag.t.name, p.x - tw / 2, p.y + fs * 0.35);
+  }
+}
+function swapTiles(a, b){
+  if (!tileOrder.length) tileOrder = lastTiles.map(R => R.t);
+  for (const t of [a, b]) if (!tileOrder.includes(t)) tileOrder.push(t);
+  const i = tileOrder.indexOf(a), j = tileOrder.indexOf(b);
+  [tileOrder[i], tileOrder[j]] = [tileOrder[j], tileOrder[i]];
+  setStatus($("playStatus"), `Swapped ${a.name} and ${b.name}.`);
+}
+stage.addEventListener("pointerdown", e => {
+  if (playing || e.button > 0) return;
+  const R = tileAt(stagePoint(e)); if (!R) return;
+  tileDrag = { t: R.t, x: e.clientX, y: e.clientY, moved: false };
+  if (e.pointerType === "mouse") stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener("pointermove", e => {
+  if (playing){ stage.style.cursor = ""; return; }
+  const p = stagePoint(e);
+  if (!tileDrag){ stage.style.cursor = tileAt(p) && lastTiles.length > 1 ? "grab" : ""; return; }
+  if (e.pointerType !== "mouse") return; // on touch screens a drag scrolls the page; tap to swap instead
+  if (!tileDrag.moved && Math.hypot(e.clientX - tileDrag.x, e.clientY - tileDrag.y) > 6) tileDrag.moved = true;
+  if (tileDrag.moved){ stage.style.cursor = "grabbing"; drawArrange(p); }
+});
+stage.addEventListener("pointerup", e => {
+  if (!tileDrag) return;
+  const d = tileDrag; tileDrag = null; stage.style.cursor = "";
+  const over = tileAt(stagePoint(e));
+  if (d.moved){
+    pickedTile = null;
+    if (over && over.t !== d.t) swapTiles(d.t, over.t);
+  } else if (over){
+    // click to pick a tile, click another to swap with it, click it again to let go
+    if (pickedTile && pickedTile !== over.t){ swapTiles(pickedTile, over.t); pickedTile = null; }
+    else if (pickedTile === over.t) pickedTile = null;
+    else { pickedTile = over.t; setStatus($("playStatus"), `Now click the tile to swap ${over.t.name} with.`); }
+  }
+  drawArrange();
+});
+stage.addEventListener("pointercancel", () => { tileDrag = null; drawArrange(); });
+stage.addEventListener("pointerleave", () => { if (!tileDrag) stage.style.cursor = ""; });
 
 function setShape(){
   const [w, h] = $("shape").value.split("x").map(Number);
