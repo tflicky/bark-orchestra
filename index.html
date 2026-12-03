@@ -90,6 +90,14 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
 .progbar{height:100%;width:0;background:var(--accent)}
 .status{font-size:.85rem;color:var(--muted);min-height:1.3em;margin:0}
 .status.err{color:var(--err)}
+#cropDlg{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(640px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto}
+#cropDlg::backdrop{background:rgba(8,10,16,.6)}
+#cropDlg h2{font-family:var(--display);font-weight:600;font-size:1.15rem;margin:0 0 6px;overflow-wrap:anywhere}
+#cropDlg .hint{margin-bottom:12px}
+#cropDlg .row{margin-top:12px}
+.cropwrap{display:flex;justify-content:center;background:var(--sunk);border-radius:10px;padding:8px}
+#cropCv{max-width:100%;max-height:58vh;touch-action:none;cursor:crosshair;display:block}
+#cropFrame{width:140px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -125,6 +133,28 @@ select{font:inherit;font-size:.88rem;border-radius:9px;border:1px solid var(--li
     <div class="list" id="list"><p class="hint">The instruments in your MIDI file will show up here.</p></div>
     <p class="status" id="soundStatus"></p>
   </section>
+
+  <dialog id="cropDlg" aria-labelledby="cropTitle">
+    <h2 id="cropTitle">Crop</h2>
+    <p class="hint">Drag across the picture to draw a box around the part to keep. Drag the box to move it, or a corner to resize it. Only the part inside the box shows in the video.</p>
+    <div class="cropwrap"><canvas id="cropCv" tabindex="0" aria-label="Crop area. Arrow keys move the box."></canvas></div>
+    <div class="row">
+      <label for="cropShape">Shape <select id="cropShape">
+        <option value="0">Free</option>
+        <option value="1">Square</option>
+        <option value="0.5625">Tall 9:16</option>
+        <option value="0.8">Portrait 4:5</option>
+        <option value="1.7778">Wide 16:9</option>
+      </select></label>
+      <label for="cropFrame">Preview frame <input type="range" id="cropFrame" min="0" max="0" value="0"></label>
+    </div>
+    <div class="row cropbtns">
+      <button id="cropReset">Show the whole video</button>
+      <span style="flex:1"></span>
+      <button id="cropCancel">Cancel</button>
+      <button class="primary" id="cropDone">Done</button>
+    </div>
+  </dialog>
 
   <section class="card locked" id="playCard" aria-labelledby="h3s">
     <h2 id="h3s"><span class="num">3</span>Play it</h2>
@@ -396,7 +426,7 @@ function renderAll(){
     info.append(nm, meta);
     const snd = document.createElement("div");
     snd.className = "snd" + (t.sound ? "" : " none");
-    snd.textContent = t.sound ? t.sound.name : "No sound (silent)";
+    snd.textContent = t.sound ? t.sound.name + (t.sound.video && t.sound.video.crop ? " · cropped" : "") : "No sound (silent)";
     snd.title = snd.textContent;
     const btns = document.createElement("div"); btns.className = "btns";
     const pl = document.createElement("button");
@@ -430,7 +460,15 @@ function renderAll(){
     sv.setAttribute("aria-label", "Save audio for " + t.name);
     sv.disabled = !t.sound;
     sv.onclick = () => saveStems([t]);
-    btns.append(octBtn(-1, "▼"), octBtn(1, "▲"), pl, sv, b, x);
+    const items = [octBtn(-1, "▼"), octBtn(1, "▲"), pl, sv];
+    if (t.sound && t.sound.video){
+      const cb = document.createElement("button"); cb.textContent = "Crop";
+      if (t.sound.video.crop) cb.classList.add("on");
+      cb.title = "Choose which part of the video shows"; cb.setAttribute("aria-label", "Crop the video for " + t.name);
+      cb.onclick = () => openCrop(t);
+      items.push(cb);
+    }
+    btns.append(...items, b, x);
     row.append(info, snd, btns);
     // drop a file right onto this instrument
     row.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); row.classList.add("dropover"); });
@@ -595,13 +633,15 @@ async function withRender(fn, list){
 const stage = $("stage"), sg = stage.getContext("2d");
 // A blurred, darkened copy of a clip's first frame at the tile's size. Made once per tile size and
 // reused for every frame, so it costs almost nothing while saving a video.
+// The part of a clip that shows: the person's crop, or the whole frame.
+const cropOf = v => v.crop || { x: 0, y: 0, w: v.w, h: v.h };
 function backdrop(v, tw, th, cover){
-  const w = Math.round(tw), h = Math.round(th), key = w + "x" + h;
+  const C = cropOf(v), w = Math.round(tw), h = Math.round(th), key = [w, h, C.x, C.y, C.w, C.h].join();
   if (v.bg && v.bgKey === key) return v.bg;
   const c = document.createElement("canvas"); c.width = w; c.height = h;
-  const g = c.getContext("2d"), bw = v.w * cover, bh = v.h * cover;
+  const g = c.getContext("2d"), bw = C.w * cover, bh = C.h * cover;
   g.filter = "blur(18px) brightness(.55)";
-  g.drawImage(v.frames[0], (w - bw) / 2, (h - bh) / 2, bw, bh);
+  g.drawImage(v.frames[0], C.x, C.y, C.w, C.h, (w - bw) / 2, (h - bh) / 2, bw, bh);
   g.filter = "none";
   if (g.filter !== "none"){ g.fillStyle = "rgba(13,16,24,.5)"; g.fillRect(0, 0, w, h); } // browsers without canvas blur
   v.bg = c; v.bgKey = key;
@@ -651,7 +691,7 @@ function drawStage(T){
     sg.textAlign = "left"; return;
   }
   const fill = $("fit").value === "fill";
-  const vids = list.filter(t => t.sound.video).map(t => t.sound.video.w / t.sound.video.h);
+  const vids = list.filter(t => t.sound.video).map(t => { const C = cropOf(t.sound.video); return C.w / C.h; });
   const aspect = vids.length ? vids.reduce((s, v) => s + v, 0) / vids.length : 4 / 3;
   const tiles = layout(list.length, aspect);
   list.forEach((t, k) => {
@@ -671,13 +711,13 @@ function drawStage(T){
     if (t.sound.video){
       const v = t.sound.video, f = el < clipDur ? Math.min(v.frames.length - 1, Math.floor(el * VFPS)) : 0;
       const img = v.frames[f];
-      const cover = Math.max(L.w / v.w, L.h / v.h), contain = Math.min(L.w / v.w, L.h / v.h);
+      const C = cropOf(v), cover = Math.max(L.w / C.w, L.h / C.h), contain = Math.min(L.w / C.w, L.h / C.h);
       if (!fill && Math.abs(cover - contain) > 0.01){
         // a clip of a different shape: blurred copy behind, whole clip on top
         sg.drawImage(backdrop(v, L.w, L.h, cover), x, y);
       }
-      const sc = fill ? cover : contain, dw = v.w * sc, dh = v.h * sc;
-      sg.drawImage(img, x + (L.w - dw) / 2, y + (L.h - dh) / 2, dw, dh);
+      const sc = fill ? cover : contain, dw = C.w * sc, dh = C.h * sc;
+      sg.drawImage(img, C.x, C.y, C.w, C.h, x + (L.w - dw) / 2, y + (L.h - dh) / 2, dw, dh);
       if (!(el < clipDur)){ sg.fillStyle = "rgba(13,16,24,.35)"; sg.fillRect(x, y, L.w, L.h); }
     } else {
       const pulse = el < clipDur ? 1 - el / clipDur : 0;
@@ -695,6 +735,105 @@ function drawStage(T){
     sg.restore();
   });
 }
+
+
+/* ---------- crop a clip ---------- */
+// The box is kept in the clip's own pixels (the stored frames), so it works for every tile shape.
+const cropCv = $("cropCv"), cg = cropCv.getContext("2d"), cropDlg = $("cropDlg");
+let cropT = null, box = null, drag = null, cropF = 0;
+function cropRatio(){ return +$("cropShape").value || 0; }
+function isWhole(){ const v = cropT.sound.video; return box.x < 1 && box.y < 1 && box.w > v.w - 2 && box.h > v.h - 2; }
+function clampBox(){
+  const v = cropT.sound.video, min = Math.max(16, Math.min(v.w, v.h) * 0.08);
+  box.w = Math.max(min, Math.min(v.w, box.w)); box.h = Math.max(min, Math.min(v.h, box.h));
+  box.x = Math.max(0, Math.min(v.w - box.w, box.x)); box.y = Math.max(0, Math.min(v.h - box.h, box.y));
+}
+// biggest box of the chosen shape around the current box's centre
+function fitRatio(){
+  const r = cropRatio(), v = cropT.sound.video; if (!r) return;
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  let w = Math.min(v.w, v.h * r), h = w / r;
+  box = { x: cx - w / 2, y: cy - h / 2, w, h }; clampBox();
+}
+function drawCrop(){
+  const v = cropT.sound.video, W = cropCv.width, H = cropCv.height;
+  cg.clearRect(0, 0, W, H);
+  cg.drawImage(v.frames[cropF], 0, 0, W, H);
+  cg.fillStyle = "rgba(8,10,16,.62)";
+  cg.beginPath(); cg.rect(0, 0, W, H); cg.rect(box.x, box.y, box.w, box.h); cg.fill("evenodd");
+  const px = W / cropCv.getBoundingClientRect().width || 1; // one screen pixel in clip pixels
+  cg.strokeStyle = "rgba(255,255,255,.35)"; cg.lineWidth = px;
+  cg.beginPath();
+  for (const f of [1 / 3, 2 / 3]){ cg.moveTo(box.x + box.w * f, box.y); cg.lineTo(box.x + box.w * f, box.y + box.h); cg.moveTo(box.x, box.y + box.h * f); cg.lineTo(box.x + box.w, box.y + box.h * f); }
+  cg.stroke();
+  cg.strokeStyle = "#d6e84a"; cg.lineWidth = 2 * px; cg.strokeRect(box.x, box.y, box.w, box.h);
+  cg.fillStyle = "#d6e84a"; const hs = 10 * px;
+  for (const [cx, cy] of [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]]) cg.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
+}
+function openCrop(t){
+  if (!t.sound || !t.sound.video) return;
+  cropT = t; const v = t.sound.video;
+  cropCv.width = v.w; cropCv.height = v.h;
+  box = { ...cropOf(v) }; cropF = Math.min(v.frames.length - 1, Math.round(v.frames.length / 4));
+  $("cropFrame").max = v.frames.length - 1; $("cropFrame").value = cropF;
+  $("cropShape").value = "0";
+  $("cropTitle").textContent = "Crop " + t.name;
+  cropDlg.showModal(); drawCrop(); cropCv.focus();
+}
+function clipPoint(e){
+  const r = cropCv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * cropCv.width / r.width, y: (e.clientY - r.top) * cropCv.height / r.height, px: cropCv.width / r.width };
+}
+cropCv.addEventListener("pointerdown", e => {
+  const p = clipPoint(e), near = 16 * p.px;
+  const corners = [[box.x, box.y], [box.x + box.w, box.y], [box.x, box.y + box.h], [box.x + box.w, box.y + box.h]];
+  const k = corners.findIndex(([cx, cy]) => Math.abs(p.x - cx) < near && Math.abs(p.y - cy) < near);
+  if (k >= 0){ const [ax, ay] = corners[3 - k]; drag = { mode: "size", ax, ay }; }
+  // inside the box moves it, unless the box is the whole frame (nothing to move): then draw a new one
+  else if (!isWhole() && p.x > box.x && p.x < box.x + box.w && p.y > box.y && p.y < box.y + box.h) drag = { mode: "move", dx: p.x - box.x, dy: p.y - box.y };
+  else drag = { mode: "size", ax: p.x, ay: p.y };
+  cropCv.setPointerCapture(e.pointerId); e.preventDefault();
+});
+cropCv.addEventListener("pointermove", e => {
+  const p = clipPoint(e), v = cropT && cropT.sound.video;
+  if (!drag){
+    if (!box) return;
+    const near = 16 * p.px, onCorner = [[box.x, box.y], [box.x + box.w, box.y + box.h]].some(([cx, cy]) => Math.abs(p.x - cx) < near && Math.abs(p.y - cy) < near);
+    const onCorner2 = [[box.x + box.w, box.y], [box.x, box.y + box.h]].some(([cx, cy]) => Math.abs(p.x - cx) < near && Math.abs(p.y - cy) < near);
+    cropCv.style.cursor = onCorner ? "nwse-resize" : onCorner2 ? "nesw-resize" : (!isWhole() && p.x > box.x && p.x < box.x + box.w && p.y > box.y && p.y < box.y + box.h) ? "move" : "crosshair";
+    return;
+  }
+  if (drag.mode === "move"){ box.x = p.x - drag.dx; box.y = p.y - drag.dy; clampBox(); }
+  else {
+    const r = cropRatio(), sx = p.x >= drag.ax ? 1 : -1, sy = p.y >= drag.ay ? 1 : -1;
+    const roomW = sx > 0 ? v.w - drag.ax : drag.ax, roomH = sy > 0 ? v.h - drag.ay : drag.ay;
+    let w = Math.min(Math.abs(p.x - drag.ax), roomW), h = Math.min(Math.abs(p.y - drag.ay), roomH);
+    if (r){ w = Math.max(w, h * r); h = w / r; if (w > roomW){ w = roomW; h = w / r; } if (h > roomH){ h = roomH; w = h * r; } }
+    const min = Math.max(16, Math.min(v.w, v.h) * 0.08);
+    if (w < min || h < min){ const k = Math.max(min / Math.max(w, 1e-6), min / Math.max(h, 1e-6)); if (r){ w *= k; h *= k; } else { w = Math.max(w, min); h = Math.max(h, min); } }
+    box = { x: sx > 0 ? drag.ax : drag.ax - w, y: sy > 0 ? drag.ay : drag.ay - h, w, h }; clampBox();
+  }
+  drawCrop();
+});
+const endDrag = () => { drag = null; };
+cropCv.addEventListener("pointerup", endDrag); cropCv.addEventListener("pointercancel", endDrag);
+cropCv.addEventListener("keydown", e => {
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]; if (!d) return;
+  const step = (e.shiftKey ? 0.1 : 0.02) * Math.min(cropCv.width, cropCv.height);
+  box.x += d[0] * step; box.y += d[1] * step; clampBox(); drawCrop(); e.preventDefault();
+});
+$("cropShape").onchange = () => { fitRatio(); drawCrop(); };
+$("cropFrame").oninput = () => { cropF = +$("cropFrame").value; drawCrop(); };
+$("cropReset").onclick = () => { const v = cropT.sound.video; $("cropShape").value = "0"; box = { x: 0, y: 0, w: v.w, h: v.h }; drawCrop(); };
+$("cropCancel").onclick = () => cropDlg.close();
+$("cropDone").onclick = () => {
+  const v = cropT.sound.video, whole = isWhole();
+  v.crop = whole ? null : { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.w), h: Math.round(box.h) };
+  v.bg = null; cropDlg.close(); renderAll();
+  if (!playing) drawStage(-1);
+  setStatus($("soundStatus"), whole ? `${cropT.name} shows the whole video.` : `${cropT.name}'s video is cropped.`);
+};
+cropDlg.addEventListener("close", () => { drag = null; });
 
 function setShape(){
   const [w, h] = $("shape").value.split("x").map(Number);

@@ -13,4 +13,5 @@ Everything runs in your browser. Your files are never uploaded.
 ## Tips
 
 - Short clips work best: one clean bark per file. The page trims silence and uses at most 3 seconds of each clip.
+- Use **Crop** on an instrument with a video to choose which part of the clip shows in its tile.
 - Saving a video records in real time, so keep the tab open and on screen until it finishes.
